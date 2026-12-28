@@ -55,3 +55,10 @@ Dalla **0.2.10** l'estensione mostra subito in attivazione il placeholder `🟢 
 
 ## Dove vedo icona/logo 60s Tech?
 Il logo 60 è icona dell'estensione e contenitore **60s Tech Credits** nella Activity Bar (hover col nome, vista Azioni con Dashboard/Impostazioni/Calendario/Aggiorna quota). Nel testo status bar VS Code non si può inserire un PNG custom: sono ammessi solo codicon/emoji, quindi il compatto resta testuale per non sparire in overflow. Passando il mouse sulla status bar, hover Markdown mostra logo 60s Tech statico, titolo **60s Tech Credits** e dettagli AI/completions.
+
+
+## La chat usa Copilot ma la status bar dice Ollama Pro, cosa faccio?
+Dalla **0.2.11** non deve succedere per memorie stale: participant/manuale/ultimo usato Ollama di un'altra chat vengono ignorati, il participant scade (30 minuti stessa tab, 2 minuti senza tab identificabile), modalità Copilot forza Copilot ed Entrambi/sconosciuto con quota Copilot disponibile resta su Copilot. Se hai associato manualmente quella chat a Ollama, seleziona **Copilot** per la chat corrente oppure **Automatico chat corrente**; per azzerare tutto usa **Copilot Credits: reset associazioni provider chat**. Ollama esplicito recente/manuale sulla stessa chat continua a mostrare Ollama.
+
+## Perché il calendario segna 0 crediti oggi se ho già usato crediti?
+Dalla **0.2.11** apertura calendario/dashboard forza refresh quota e i pannelli aperti si aggiornano a ogni refresh insieme alla status bar, senza perdere vista/mese. Il consumo di oggi è il calo di `remaining` dall'ultimo snapshot del giorno precedente nel timezone configurato (nel Free il bucket vivo è chat). Se manca la baseline perché il primo snapshot è di oggi, il calendario non inventa l'attribuzione: mostra il delta rilevato dal primo snapshot come `≥` stimato e separatamente i crediti già usati prima del primo snapshot come **non attribuiti**. Esempio Free 200: primo snapshot oggi remaining 192 e poi 190 = `≥2` rilevati oggi + `8` non attribuiti prima del primo snapshot; con snapshot ieri remaining 200 e oggi 192 = `8` oggi con baseline.
