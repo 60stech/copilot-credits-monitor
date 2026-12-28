@@ -68,6 +68,10 @@
         "title": "Copilot Credits: sblocca guardrail fino prossima soglia"
       },
       {
+        "command": "copilotCredits.installRouterUserAgent",
+        "title": "Copilot Credits: installa Router 60s Tech nella selezione agenti"
+      },
+      {
         "command": "copilotCredits.routerPlan",
         "title": "Copilot Credits: piano router modelli (anteprima/applica)"
       },
@@ -512,7 +516,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.4",
+  "version": "0.2.5",
   "dependencies": {
     "sql.js": "^1.17.0"
   },

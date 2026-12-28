@@ -1,3 +1,6 @@
+## 0.2.5 — 2026-12-28
+- Router 60s Tech visibile nella selezione agenti: prompt una tantum e comando «installa Router 60s Tech nella selezione agenti» scrivono con conferma/backup `~/.copilot/agents/router-60s-tech.agent.md` per tutti i workspace; poi nuova Copilot Chat → selettore agente → Router 60s Tech. Participant `@router60stech` resta alternativa.
+
 ## 0.2.4 — 2026-12-28
 - Calendario: cliccare di nuovo un giorno già marcato con lo stesso tipo (es. Vacation/Ferie) lo riporta a Workday/Giorno lavorativo. Resta possibile selezionare Giorno lavorativo e cliccare il giorno.
 
