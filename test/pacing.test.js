@@ -931,11 +931,55 @@ test('status compatto combinato: due cerchi indipendenti AI/completions colori d
   const fs = require('fs');
   const ext = fs.readFileSync('src/extension.ts', 'utf8');
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.version, '0.2.8');
+  assert.equal(pkg.version, '0.2.9');
   assert.equal(pkg.contributes.configuration.properties['copilotCredits.statusBarFormat'].default, 'compatto');
   assert.match(ext, /function updateCompactStatusBar[\s\S]*currentProviderStatusBar\.hide\(\);[\s\S]*completionsStatusBar\.hide\(\);[\s\S]*ollamaStatusBar\.hide\(\);/);
   assert.match(ext, /statusBar\.command = 'copilotCredits\.quickMenu'/);
   assert.match(ext, /Dashboard dettaglio e storico[\s\S]*Seleziona provider chat corrente[\s\S]*Seleziona provider autocompletamento[\s\S]*Impostazioni guidate[\s\S]*Aggiorna quota \(refresh\)/);
+});
+
+test('Ollama locale vs cloud 0.2.9: plan pro, cloud n/d completions, unknown fallback Copilot', () => {
+  const { resolveAiStatusKind, effectiveOllamaCloudPlan } = require('../out/statusProvider');
+  const { formatCombinedStatusBar } = require('../out/statusbar');
+  const fs = require('fs');
+
+  // Chat locale selezionata/rilevata con ollamaPlan=pro: mai Pro/budget n/d.
+  assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'ollama-local', currentSource: 'manual', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'ollama-local');
+  assert.equal(resolveAiStatusKind({ providerMode: 'ollama', currentProvider: 'ollama-local', currentSource: 'chat-participant', ollamaPlan: 'pro' }), 'ollama-local');
+  assert.equal(formatCombinedStatusBar({
+    ai: { circle: '🟢', icon: '🤖', label: 'Ollama locale', percentUsed: null, unlimited: true },
+    completions: { circle: '🟠', icon: '⌨', label: 'Copilot Free', percentUsed: 88, used: 1760, entitlement: 2000, trendPercent: 94 },
+  }), '🟢 🤖 Ollama locale ∞ · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%');
+
+  // Cloud esplicito senza API key/balance: n/d dichiarato, completions resta secondo cerchio.
+  assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'ollama-cloud', currentSource: 'manual', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'ollama-cloud');
+  assert.equal(formatCombinedStatusBar({
+    ai: { circle: '⚪', icon: '🤖', label: 'Ollama Pro', percentUsed: null, unavailableLabel: 'n/d' },
+    completions: { circle: '🟢', icon: '⌨', label: 'Copilot Free', percentUsed: 62, used: 1240, entitlement: 2000, trendPercent: 88 },
+  }), '⚪ 🤖 Ollama Pro n/d · 🟢 ⌨ Copilot Free 62% 1240/2000 ↗88%');
+
+  // Entrambi/unknown o inferenza debole cloud: quota Copilot reale vince su Pro n/d.
+  assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'unknown', currentSource: 'unknown', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'copilot');
+  assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'ollama-cloud', currentSource: 'inferred-last-model', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'copilot');
+  assert.equal(resolveAiStatusKind({ providerMode: 'unknown', currentProvider: 'ollama-cloud', currentSource: 'inferred-settings', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'copilot');
+  // Se cloud ha balance reale, anche inferenza debole puo' mostrarlo.
+  assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'ollama-cloud', currentSource: 'inferred-last-model', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: true }), 'ollama-cloud');
+  // Modalita' Ollama + piano locale: inferenza settings non diventa cloud.
+  assert.equal(resolveAiStatusKind({ providerMode: 'ollama', currentProvider: 'ollama-cloud', currentSource: 'inferred-settings', ollamaPlan: 'local' }), 'ollama-local');
+  assert.equal(resolveAiStatusKind({ providerMode: 'ollama', currentProvider: 'unknown', currentSource: 'unknown', ollamaPlan: 'local' }), 'ollama-local');
+
+  // Piano cloud preservato: config local usa ultimo cloud salvato, default Pro.
+  assert.equal(effectiveOllamaCloudPlan('pro', 'max'), 'pro');
+  assert.equal(effectiveOllamaCloudPlan('local', 'max'), 'max');
+  assert.equal(effectiveOllamaCloudPlan('local', null), 'pro');
+
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  assert.match(ext, /function ollamaLocalAiSegment[\s\S]*label: label \?\? 'Ollama locale'[\s\S]*unlimited: true/);
+  assert.match(ext, /statusBar\.text = '🟢 🤖 Ollama locale ∞'/);
+  assert.match(ext, /const shouldShowExtended = aiStatusKind\(context\) !== 'copilot'/);
+  assert.match(ext, /selected\.provider === 'ollama-local'[\s\S]*rememberCloudPlan\(context, configuredOllamaPlan\(\)\)/);
+  assert.doesNotMatch(ext, /selected\.provider === 'ollama-local'\) await cfg\(\)\.update\('ollamaPlan', 'local'/);
+  assert.match(ext, /selected\.provider === 'ollama-cloud'[\s\S]*const restored = effectiveCloudPlan\(context\)/);
 });
 
 test('timezone Europe/Rome: reset Copilot UTC convertito e ore lavorative rimanenti', () => {
