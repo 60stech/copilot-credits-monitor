@@ -1,0 +1,509 @@
+{
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "copilotCredits.refresh",
+        "title": "Copilot Credits: aggiorna"
+      },
+      {
+        "command": "copilotCredits.openDashboard",
+        "title": "Copilot Credits: apri dashboard"
+      },
+      {
+        "command": "copilotCredits.openModels",
+        "title": "Copilot Credits: apri Modelli e task"
+      },
+      {
+        "command": "copilotCredits.openCompletions",
+        "title": "Copilot Credits: apri Autocompletamento"
+      },
+      {
+        "command": "copilotCredits.importCsv",
+        "title": "Copilot Credits: importa CSV usage"
+      },
+      {
+        "command": "copilotCredits.setPlan",
+        "title": "Copilot Credits: imposta piano"
+      },
+      {
+        "command": "copilotCredits.quickMenu",
+        "title": "Copilot Credits: menu rapido"
+      },
+      {
+        "command": "copilotCredits.openSettings",
+        "title": "Copilot Credits: impostazioni guidate"
+      },
+      {
+        "command": "copilotCredits.exportHistory",
+        "title": "Copilot Credits: esporta storico CSV"
+      },
+      {
+        "command": "copilotCredits.openDataFolder",
+        "title": "Copilot Credits: apri cartella dati (SQLite)"
+      },
+      {
+        "command": "copilotCredits.clearHistory",
+        "title": "Copilot Credits: cancella storico"
+      },
+      {
+        "command": "copilotCredits.exportJson",
+        "title": "Copilot Credits: esporta storico JSON"
+      },
+      {
+        "command": "copilotCredits.setSessionCategory",
+        "title": "Copilot Credits: imposta categoria sessione"
+      },
+      {
+        "command": "copilotCredits.correctCategory",
+        "title": "Copilot Credits: correggi categoria task"
+      },
+      {
+        "command": "copilotCredits.unlockGuardrail",
+        "title": "Copilot Credits: sblocca guardrail fino prossima soglia"
+      },
+      {
+        "command": "copilotCredits.routerPlan",
+        "title": "Copilot Credits: piano router modelli (anteprima/applica)"
+      },
+      {
+        "command": "copilotCredits.routerRollback",
+        "title": "Copilot Credits: rollback piano router"
+      },
+      {
+        "command": "copilotCredits.routerRestoreDefault",
+        "title": "Copilot Credits: ripristina Router 60s Tech predefinito"
+      },
+      {
+        "command": "copilotCredits.openCalendar",
+        "title": "Copilot Credits: calendario festività/ferie/permessi"
+      },
+      {
+        "command": "copilotCredits.setProvider",
+        "title": "Copilot Credits: provider Copilot/Ollama/Entrambi"
+      },
+      {
+        "command": "copilotCredits.setOllamaApiKey",
+        "title": "Copilot Credits: imposta API key Ollama (SecretStorage)"
+      },
+      {
+        "command": "copilotCredits.clearOllamaApiKey",
+        "title": "Copilot Credits: rimuovi API key Ollama"
+      },
+      {
+        "command": "copilotCredits.openOllama",
+        "title": "Copilot Credits: apri Ollama dettaglio"
+      },
+      {
+        "command": "copilotCredits.selectCurrentChatProvider",
+        "title": "Copilot Credits: seleziona provider/modello chat corrente"
+      },
+      {
+        "command": "copilotCredits.associateChatProvider",
+        "title": "Copilot Credits: associa chat attiva a provider"
+      },
+      {
+        "command": "copilotCredits.selectCompletionsProvider",
+        "title": "Copilot Credits: seleziona provider autocompletamento"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "copilotCredits.alertAtPercent": {
+          "default": 95,
+          "description": "Cerchio rosso quando la percentuale attuale O il trend fine mese supera questa soglia (default 95; 95 esatto resta arancione). Deve essere maggiore della soglia arancione.",
+          "minimum": 0.01,
+          "type": "number"
+        },
+        "copilotCredits.creditsOverride": {
+          "default": 0,
+          "description": "Override crediti mensili (0 = automatico da endpoint/piano). Utile per pool Business/Enterprise o budget personale assegnato.",
+          "type": "number"
+        },
+        "copilotCredits.holidays": {
+          "default": [],
+          "description": "Festivita'/ferie da escludere dai giorni lavorativi, formato YYYY-MM-DD.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "copilotCredits.plan": {
+          "default": "pro",
+          "description": "Piano Copilot. Crediti/mese: Pro 1500, Pro+ 7000, Max 20000, Business 1900/utente pool, Enterprise 3900/utente pool, Free non dichiarato. Legacy = premium requests piani annuali pre-switch (300/1500) fino a rinnovo. L'entitlement letto dall'endpoint quota ha precedenza.",
+          "enum": [
+            "free",
+            "pro",
+            "proPlus",
+            "max",
+            "business",
+            "enterprise",
+            "legacyPro",
+            "legacyProPlus"
+          ],
+          "type": "string"
+        },
+        "copilotCredits.refreshMinutes": {
+          "default": 15,
+          "description": "Intervallo di refresh automatico della quota, in minuti.",
+          "minimum": 1,
+          "type": "number"
+        },
+        "copilotCredits.warnAtPercent": {
+          "default": 85,
+          "description": "Cerchio arancione quando la percentuale attuale O il trend fine mese supera questa soglia (default 85; 85 esatto resta verde). Deve essere minore della soglia rossa.",
+          "minimum": 0.01,
+          "type": "number"
+        },
+        "copilotCredits.workdays": {
+          "default": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "description": "Giorni lavorativi ISO (1=lun ... 7=dom) per il budget giornaliero. Default lun-ven.",
+          "items": {
+            "maximum": 7,
+            "minimum": 1,
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "copilotCredits.remotePlansEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scarica plans.json dal repo (solo dati JSON validati, nessuna telemetria) per aggiornare i limiti piano senza reinstallare. Disattiva per uso offline/privacy."
+        },
+        "copilotCredits.remotePlansUrl": {
+          "type": "string",
+          "default": "https://raw.githubusercontent.com/60stech/copilot-credits-monitor/main/plans.json",
+          "description": "URL raw di plans.json versionato nel repo."
+        },
+        "copilotCredits.remotePlansHours": {
+          "type": "number",
+          "default": 24,
+          "minimum": 1,
+          "description": "Ogni quante ore controllare la config remota dei piani."
+        },
+        "copilotCredits.retentionMonths": {
+          "type": "number",
+          "default": 13,
+          "minimum": 1,
+          "description": "Mesi di storico conservati nel database SQLite locale."
+        },
+        "copilotCredits.keepDailyMonths": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Mesi passati con dettaglio giornaliero conservato oltre il mese corrente (0 = mesi passati solo aggregati mensili)."
+        },
+        "copilotCredits.rawSnapshotDays": {
+          "type": "number",
+          "default": 7,
+          "minimum": 1,
+          "description": "Giorni di snapshot grezzi conservati nel database."
+        },
+        "copilotCredits.taskCategories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "Planning",
+            "Ricerche",
+            "Programmazione",
+            "Debug",
+            "Progettazione",
+            "Altro/Non classificato"
+          ],
+          "description": "Categorie tipologia task per breakdown e rettangoli. Altro/Non classificato viene aggiunto se manca."
+        },
+        "copilotCredits.taskCategoryKeywords": {
+          "type": "object",
+          "default": {},
+          "description": "Parole chiave aggiuntive per categoria, es. {\"Debug\":[\"stacktrace\"],\"Ricerche\":[\"paper\"]}. Si sommano ai default; euristica solo su titolo sessione/comandi/task grezzo, mai contenuto codice."
+        },
+        "copilotCredits.taskCategoryManualTags": {
+          "type": "object",
+          "default": {},
+          "description": "Tag manuali prioritari: chiave sessione/titolo/task grezzo -> categoria. Es. {\"agent\":\"Programmazione\"}."
+        },
+        "copilotCredits.guardrailEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Soft-lock crediti oltre budget giorno. Non blocca tecnicamente Copilot: avvisa e richiede sblocco esplicito."
+        },
+        "copilotCredits.guardrailStartPercent": {
+          "type": "number",
+          "default": 100,
+          "minimum": 1,
+          "description": "Prima soglia soft-lock % budget giorno (default 100)."
+        },
+        "copilotCredits.guardrailStepPercent": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "description": "Passo soglie soft-lock: 100, 110, 120... Sblocco vale fino soglia successiva."
+        },
+        "copilotCredits.guardrailModal": {
+          "type": "boolean",
+          "default": false,
+          "description": "Notifica soft-lock modale invece che non modale."
+        },
+        "copilotCredits.routerPreset": {
+          "type": "string",
+          "enum": [
+            "Risparmio",
+            "Bilanciato",
+            "Qualità"
+          ],
+          "default": "Bilanciato",
+          "description": "Preset piano router modelli per categoria task."
+        },
+        "copilotCredits.routerEconomyModel": {
+          "type": "string",
+          "default": "Claude Haiku 4.5",
+          "description": "Nome esatto modello economico nel picker Copilot, preselezionato negli agenti router."
+        },
+        "copilotCredits.routerPremiumModel": {
+          "type": "string",
+          "default": "Claude Sonnet 4.5",
+          "description": "Nome esatto modello premium per escalation manuale nel piano router."
+        },
+        "copilotCredits.statusBarFormat": {
+          "type": "string",
+          "enum": [
+            "esteso",
+            "compatto"
+          ],
+          "default": "esteso",
+          "description": "Formato status bar: esteso con piano e trend (Free mostra completions/rimasti), compatto solo percentuali."
+        },
+        "copilotCredits.showCompletionsStatusBar": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mostra icona completions separata anche nei piani pagati (illimitato). Nel Free e sempre visibile."
+        },
+        "copilotCredits.showExhaustionInStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mostra in status bar la data breve probabile di esaurimento (es. esaur. 28/12) solo quando il trend fine mese supera il 100% e la data calcolata cade prima del reset/scadenza piano, anche per completions Free; data uguale/successiva al reset: nessuna data. Tooltip e dashboard mostrano sempre data e ora locale stimate."
+        },
+        "copilotCredits.periodStartDate": {
+          "type": "string",
+          "default": "",
+          "description": "Data inizio periodo crediti YYYY-MM-DD (es. acquisto piano il 10 gennaio, reset 1 febbraio): periodo parziale, crediti pieni divisi sui soli giorni lavorativi da questa data al reset quota_reset_date. Vuoto = mese pieno, nessun inizio inventato."
+        },
+        "copilotCredits.useFirstSnapshotAsPeriodStart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Usa il primo snapshot locale del periodo come inizio dichiarato se periodStartDate e vuoto. Attiva solo se il primo snapshot coincide con acquisto/primo uso: altrimenti il budget giorno risulta gonfiato."
+        },
+        "copilotCredits.dayTypes": {
+          "type": "object",
+          "default": {},
+          "description": "Marcature calendario per data YYYY-MM-DD: festivita, ferie, permesso, non-lavorativo. Ferie/festivita peso 0, lavorativo 1, permesso peso 1-ore/standard con ore in permessoHours (4/8=0,5); senza ore = giornata intera vecchia marcatura. Ridistribuzione immediata in ore."
+        },
+        "copilotCredits.workdayHours": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Override dichiarato ore giornata standard. 0 = derivata da workEndTime-workStartTime-pausa (default 18-9-1=8). Permesso 4h su giornata 8h = peso 0,5."
+        },
+        "copilotCredits.permessoHours": {
+          "type": "object",
+          "default": {},
+          "description": "Ore permesso per data YYYY-MM-DD. Peso = 1 - ore/ore giornata standard; validazione 0..ore standard. Permesso in dayTypes senza ore = vecchia marcatura giornata intera dichiarata."
+        },
+        "copilotCredits.movingAverageWorkHours": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "description": "Finestra media mobile crediti/ora su ultime ore lavorative dichiarate, da snapshot locali."
+        },
+        "copilotCredits.workStartTime": {
+          "type": "string",
+          "default": "09:00",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "description": "Orario inizio lavoro HH:MM per trend orario reale. Default dichiarato 09:00, modificabile, non assunto universale."
+        },
+        "copilotCredits.workEndTime": {
+          "type": "string",
+          "default": "18:00",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "description": "Orario fine lavoro HH:MM, deve essere dopo inizio. Default dichiarato 18:00, modificabile."
+        },
+        "copilotCredits.lunchStartTime": {
+          "type": "string",
+          "default": "13:00",
+          "description": "Inizio pausa opzionale HH:MM esclusa dal trend orario. Vuoto con lunchEndTime vuoto = nessuna pausa."
+        },
+        "copilotCredits.lunchEndTime": {
+          "type": "string",
+          "default": "14:00",
+          "description": "Fine pausa opzionale HH:MM. Vuoto con lunchStartTime vuoto = nessuna pausa."
+        },
+        "copilotCredits.daySchedules": {
+          "type": "object",
+          "default": {},
+          "description": "Override orario per singolo giorno YYYY-MM-DD: {start,end,lunchStart,lunchEnd} HH:MM. Default ereditato 09:00-18:00 pausa 13:00-14:00 (8h). Validazione fine>inizio."
+        },
+        "copilotCredits.contextPreset": {
+          "type": "string",
+          "enum": [
+            "Risparmio",
+            "Bilanciato",
+            "Qualità"
+          ],
+          "default": "Bilanciato",
+          "description": "Preset ottimizzazione contesto chat Router 60s Tech: file rilevanti solo, niente intero repo, limiti righe/token stimati per task, riassunto sessione/compaction, nuova chat a cambio task, contesto stabile prima del variabile."
+        },
+        "copilotCredits.contextExclusionsEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Propone esclusioni file grandi/binari/generati in .copilotignore dentro il piano router, solo con anteprima diff/conferma/backup/rollback. Avviso: .copilotignore non e' controllo ufficialmente documentato da GitHub; content exclusion ufficiali sono impostazioni Business/Enterprise e non supportate in Edit/Agent mode VS Code."
+        },
+        "copilotCredits.provider": {
+          "type": "string",
+          "enum": [
+            "copilot",
+            "ollama",
+            "both"
+          ],
+          "default": "copilot",
+          "description": "Provider monitorato: Copilot, Ollama cloud/locale, Entrambi con icone status bar separate."
+        },
+        "copilotCredits.ollamaPlan": {
+          "type": "string",
+          "enum": [
+            "payAsYouGo",
+            "pro",
+            "max",
+            "local",
+            "legacy"
+          ],
+          "default": "pro",
+          "description": "Piano Ollama. Pro 20$/mese o 200$/anno con 60$ crediti uso/mese, Max 100$/mese con 300$, Pay as you go 0$ a token, locale illimitato. Balance API account ha precedenza."
+        },
+        "copilotCredits.ollamaIncludedUsdOverride": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Override crediti inclusi Ollama USD/mese (0=balance API/plans.json). Utile budget personale Pay as you go."
+        },
+        "copilotCredits.ollamaBudgetUsd": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Budget mensile personale Ollama USD per Pay as you go/crediti acquistati (0=nessun budget, solo spesa)."
+        },
+        "copilotCredits.ollamaScope": {
+          "type": "string",
+          "enum": [
+            "self",
+            "team"
+          ],
+          "default": "self",
+          "description": "Scope usage API Ollama: self oppure team (solo admin team)."
+        },
+        "copilotCredits.ollamaLocalBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:11434",
+          "description": "URL server Ollama locale per elenco modelli /api/tags. Locale illimitato, statistiche dichiarate; nessuna API key."
+        },
+        "copilotCredits.ollamaRouterEconomyModel": {
+          "type": "string",
+          "default": "glm-5.3-flash:cloud",
+          "description": "Modello economico Ollama nel Router 60s Tech quando provider Ollama/Entrambi."
+        },
+        "copilotCredits.ollamaRouterPremiumModel": {
+          "type": "string",
+          "default": "glm-5.3:cloud",
+          "description": "Modello premium Ollama per escalation Router 60s Tech."
+        },
+        "copilotCredits.currentChatProviderDisplay": {
+          "type": "string",
+          "enum": [
+            "evidenzia-altro-compatto",
+            "evidenzia-altro-nascosto",
+            "entrambi-uguali"
+          ],
+          "default": "evidenzia-altro-compatto",
+          "description": "Status bar provider chat corrente: evidenzia provider corrente, altro compatto o nascosto configurabile."
+        },
+        "copilotCredits.currentChatModelManual": {
+          "type": "string",
+          "default": "",
+          "description": "Modello chat corrente dichiarato manualmente se API VS Code non lo espone. Vuoto=inferenza dichiarata/ultimo usato."
+        },
+        "copilotCredits.completionsProvider": {
+          "type": "string",
+          "enum": [
+            "copilot",
+            "ollama-cloud",
+            "ollama-local",
+            "none"
+          ],
+          "default": "copilot",
+          "description": "Provider autocompletamento separato da AI chat: Copilot, Ollama cloud, Ollama locale illimitato, nessuno. Globale/workspace, non per singola chat."
+        },
+        "copilotCredits.completionsScope": {
+          "type": "string",
+          "enum": [
+            "global",
+            "workspace"
+          ],
+          "default": "global",
+          "description": "Ambito scelta provider autocompletamento: globale o workspace corrente."
+        }
+      },
+      "title": "Copilot Credits Monitor"
+    },
+    "chatParticipants": [
+      {
+        "id": "copilot-credits.router60stech",
+        "name": "router60stech",
+        "fullName": "Router 60s Tech",
+        "description": "Rileva modello/provider della richiesta corrente e mostra budget/router 60s Tech.",
+        "isSticky": true
+      }
+    ]
+  },
+  "description": "Monitor GitHub Copilot AI Credits and Ollama Cloud/local usage: pacing by work hours, trend, task/model breakdown, guardrail and Router 60s Tech.",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/sql.js": "^1.16.1",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.6.0"
+  },
+  "displayName": "Copilot Credits Monitor",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "license": "MIT",
+  "main": "./out/extension.js",
+  "name": "copilot-credits-monitor",
+  "publisher": "60stech",
+  "scripts": {
+    "compile": "tsc -p ./",
+    "package": "vsce package",
+    "test": "npm run compile && node --test test/pacing.test.js"
+  },
+  "version": "0.2.0",
+  "dependencies": {
+    "sql.js": "^1.17.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/60stech/copilot-credits-monitor.git"
+  },
+  "homepage": "https://github.com/60stech/copilot-credits-monitor"
+}

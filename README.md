@@ -1,0 +1,92 @@
+# Copilot Credits Monitor for VS Code
+
+**Privacy & safety contract, up front:** this extension reads your Copilot quota from GitHub's **internal, undocumented** endpoint (`api.github.com/copilot_internal/user`) using your existing VS Code GitHub session. It may change or break without notice. Your token is **never logged, never saved** by this extension. **No telemetry.** Local snapshots store only numbers (date, remaining, entitlement) — never prompt content. Remote plan limits are plain validated JSON data, never remote code. [Italiano](README.it.md) · [Guide PDF (IT)](docs/guida-copilot-credits-monitor.pdf) · [Wiki / docs](docs/Home.md)
+
+![Dashboard (sample data)](images/dashboard.png)
+
+## Install (beginner, step by step)
+
+Requirements: VS Code 1.90+, a GitHub account with Copilot (Free/Pro/Pro+/Max/Business/Enterprise).
+
+1. Download the `.vsix` file from this repo's **Releases** page (if no release exists yet, use the developer build below).
+2. In VS Code open **Extensions** (left sidebar), click the `...` menu at the top of the panel, choose **Install from VSIX...** and pick the downloaded file.
+   Or from a terminal: `code --install-extension copilot-credits-monitor-0.1.0.vsix`
+3. Reload the window when VS Code asks (or Command Palette → *Developer: Reload Window*).
+4. Sign in to GitHub inside VS Code with the account that has Copilot (account icon, bottom-left).
+5. First setup: Command Palette → **Copilot Credits: imposta piano** (set plan), then check Settings → *Copilot Credits Monitor* for workdays (default Mon–Fri) and holidays.
+6. Where to look: the **status bar** (bottom right) shows month % and today's % of the daily budget; click the model icon for the dedicated **Modelli e task** window; on Free, the ⌨ icon opens the dedicated **Autocompletamento** section.
+
+Update: install the newer `.vsix` the same way, it replaces the old version. Uninstall: Extensions panel → gear icon → Uninstall.
+
+### Developer build
+
+```sh
+git clone https://github.com/60stech/copilot-credits-monitor.git
+cd copilot-credits-monitor
+npm install
+npm run compile
+npm test
+```
+
+Then open the folder in VS Code and press **F5** (Extension Development Host). Node 18+ recommended for building. Package a VSIX with `npx @vscode/vsce package`.
+
+![Status bar (sample data)](images/statusbar.png)
+![Modelli e task window (sample data)](images/models-task.png)
+![Free completions (sample data)](images/completions-free.png)
+![Settings (sample data)](images/settings.png)
+
+## What it shows
+
+- **Month %** of AI Credits used, **today %** of the daily workday budget (plan credits ÷ workdays in the month, configurable days and holidays), **month-end projection**, **recalculated daily budget** (remaining ÷ workdays left), **probable exhaustion date/time** (local time) only when the month-end trend exceeds 100% **and** the calculated date falls before the plan reset/expiry reported by the endpoint (estimate at the average configured-workday pace, holidays excluded; trend ≤100% or a date on/after reset keeps the normal projection visible but shows no exhaustion trend/date; already-exhausted is stated without an invented future date), in tooltip, dashboard and Models & tasks; short status-bar date `📈 28/12` can be disabled with `copilotCredits.showExhaustionInStatusBar`, a coloured circle driven by the worse of current month % and month-end trend %: green up to 85%, orange above 85%, red above 95% (thresholds configurable, exact 85 stays green and exact 95 stays orange). Tooltip and dashboard say which metric set the colour.
+- **Completions / next edit suggestions** section from the quota snapshot: used/remaining/% and pacing when metered; **"unlimited"** on paid plans (outside the AI Credits meter), Free has 2,000 completions/month. No percentage is invented when the snapshot says unlimited or is absent. Same for the chat snapshot.
+- **Model/task breakdown**: the quota endpoint returns **only the total** — there is no official real-time breakdown. Import GitHub's usage report CSV (*Copilot Credits: importa CSV usage*) to see one rectangle per model: length proportional to credits, distinct colour per model, inner segments proportional to that model's task types (segments sum to 100% of the model), with legend, credits, % of total/plan, rows/requests and accessible text. Without a breakdown the dashboard shows an honest empty state. Daily series comes from local snapshots. Estimates are labelled as such, never presented as official GitHub data.
+
+Plans (from 2026-06-01, 1 AI Credit = $0.01, reset on the 1st UTC): Pro 1,500/month, Pro+ 7,000, Max 20,000, Business 1,900/user pooled, Enterprise 3,900/user pooled, Free AI allowance undisclosed + 2,000 completions. Annual Pro/Pro+ plans from before the switch stay on premium requests (300/1,500) until renewal: use the `legacyPro`/`legacyProPlus` plan setting.
+
+## How plan limits stay up to date
+
+1. **Your account first**: the entitlement returned by the quota endpoint is the denominator. If GitHub changes your plan, the numbers follow your account with no extension update.
+2. **Remote `plans.json`** in this repo (versioned, with source URL): fetched every 24h by default, ETag-aware, short timeout, strict schema validation, cached with fallback to the last good value, then to bundled values. When GitHub changes a flex allotment we update `plans.json` and you get the new limits without reinstalling. A one-time notice shows old → new. Disable with `copilotCredits.remotePlansEnabled: false` (offline/privacy).
+3. Priority: manual override > account entitlement > remote config > bundled. The dashboard shows the source and date of the limits in use. Known limit: the remote JSON is not signed; validation bounds the damage to wrong-but-plausible numbers, and your account entitlement still wins.
+4. A structural API change by GitHub would need a new extension release.
+
+Full guide: [docs/Home.md](docs/Home.md) (versioned wiki in this repo).
+
+## History, Insights and local SQLite database
+
+Minimal status bar (`🔴 Copilot 62% · oggi 126%` in the sample, red because trend is 119%; enlarged readable image above, rich tooltip explaining the determining metric); clicking the model icon opens the dedicated **Modelli e task** window (Planning/Ricerche/Programmazione/Debug/Progettazione/Altro tasks, model-segmented rectangles scaled to plan credits, current-month daily statistics, aggregated past-month history with comparison, Insights); clicking the Free ⌨ icon opens dedicated **Autocompletamento**. Quick menu/settings remain in window navigation and Command Palette. History lives in a local **SQLite** file in the extension global storage (`copilot-credits-monitor.sqlite`, via sql.js WASM: no fragile native builds), never in your workspace. Typical paths: Windows `%APPDATA%\Code\User\globalStorage\60stech.copilot-credits-monitor\`, macOS `~/Library/Application Support/Code/User/globalStorage/60stech.copilot-credits-monitor/`, Linux `~/.config/Code/User/globalStorage/60stech.copilot-credits-monitor/`. Current month keeps daily detail; past months are compacted into monthly aggregates (daily detail for past months configurable, default 0), raw snapshots kept 7 days by default, retention 13 months. History starts at install unless you backfill by importing GitHub usage CSV reports (deduplicated by file hash). Commands: open data folder, export CSV/JSON, clear history with confirmation. No token, prompt or code content in the DB; account stored only as hash.
+
+- **Partial period**: bought mid-month (e.g. 10 Jan, reset 1 Feb from `quota_reset_date`)? Set `copilotCredits.periodStartDate`: full credits are divided over workdays from purchase to reset only (Pro example 1,500/15 = 100/day instead of 1,500/21 = 71.4). Unknown start = full month plus a settings hint, never invented.
+- **Daily average and detail**: dashboard and Models & tasks show average credits per elapsed workday of the effective period (drives the trend, transparent formula), separate calendar average, daily budget and a per-day current-month table with weekends/holidays, snapshot-delta/CSV source and absent days declared. Same for Free completions.
+- **Settings calendar**: guided settings → clickable current-month calendar (keyboard Tab + Enter/Space) to mark Holiday/Vacation/Leave/Non-working; saved to settings + SQLite with immediate redistribution of daily budget, trend average, exhaustion date and guardrail. Next month can be prefilled on confirmation with weekends and known Italian holidays.
+
+**Insights** section gives numbered, labelled recommendations (data vs estimate): costliest model/task, average cost per report row, saving simulation if premium-model volume ran on an economy model (declared relative costs), premium share, days over budget, weekend burn, projected overage or unused credits. Context/cache efficiency is only computed if token data exists; otherwise the dashboard says what is missing.
+
+## Task categories, guardrail and Router 60s Tech
+
+Task breakdown categories are **Planning, Ricerche, Programmazione, Debug, Progettazione, Altro/Non classificato** (configurable). Classification is transparent: manual user tag first, then explicit CSV category/tag, then declared heuristics on session title/commands/configurable keywords, never saved code content. Dashboard shows unclassified % and classification sources; correct with **Copilot Credits: correggi categoria task** or set the session tag. Rectangles are per task category segmented by model, with an alternative per-model view segmented by category.
+
+**Guardrail is a soft-lock.** A VS Code extension cannot intercept/forbid Copilot requests or switch models automatically. At 100/110/120...% of the daily budget (configurable, modal optional) it warns, marks status bar/dashboard locked, and requires explicit unlock until the next threshold. Unlocks are logged in SQLite, reset next day, feature can be disabled, VS Code/Copilot are never closed. Calibration learns average credits per category/model from imported history and suggests caps and economy-model use for simple tasks, labelled as estimates.
+
+**Router 60s Tech** is a selectable Copilot custom-agent profile created/updated by **Copilot Credits: piano router modelli**: preview diff, explicit confirmation, backup, rollback, managed-section markers preserving user edits outside the section. Presets: Risparmio, Bilanciato, Qualità. To use it: open Copilot Chat, choose agent **Router 60s Tech**, then write the request. Profile selection is yours; internal model switching happens only if Copilot truly supports the agent `model`/handoff behaviour. **Restore default**: command/dashboard button/guided settings **«Ripristina Router 60s Tech predefinito»** resets only the managed sections to the versioned original install template (`templates/router-60s-tech.default.json`, included in the VSIX): preview diff, confirmation, backup of the current version, user edits outside the markers preserved, undoable via **rollback piano router**, logged in SQLite.
+
+**Chat context optimization** (`copilotCredits.contextPreset`: Risparmio/Bilanciato/Qualità, also in guided settings): Router 60s Tech gets minimum-sufficient-context rules — session summary, relevant files only, never the whole repo by default, per-task file/line/estimated-token limits (e.g. Bilanciato Debug: max 8 files, 350 lines/file, about 20,000 tokens, summary max 20 lines), stable context before variable context for cache reuse, new chat when the task changes, compaction with decisions/open files/errors/next steps. Large/binary/generated-file exclusions are proposed in `.copilotignore` only inside the diff preview with confirmation, backup and rollback; honest warning: `.copilotignore` is not an officially documented GitHub control, official content exclusions are enterprise/organization/repository settings for Business/Enterprise and are not supported in VS Code Edit/Agent mode, so do not use it as an exclusion or security guarantee. Dashboard and Insights show declared estimated context savings (Risparmio -35%, Bilanciato -22%, Qualità -12% context tokens: Bilanciato on 1,000 credits ≈ 220 saved, estimate not measurement) and, if the CSV has input/output/cache token columns, measured average input+cache context, average cache and maximum; without tokens it says what is missing.
+
+![Router 60s Tech selection](images/router-60s-tech.png)
+
+Status bar default esteso: `● Copilot Pro 62% · oggi 126% · trend 88%`; Free: `● Copilot Free · completions 62% · 760 rimasti · trend 88%` (chat quota in tooltip/dashboard se disponibile). Piano da settings/entitlement con fonte dichiarata in tooltip; formato compatto/esteso in `copilotCredits.statusBarFormat`.
+
+Free: due icone separate in status bar, 🤖 modelli/chat e ⌨ completions, colori 85/95 indipendenti, tooltip separati, click 🤖 opens dedicated Modelli e task, click ⌨ opens dedicated Autocompletamento. Quota modelli non dichiarata/snapshot assente = `n/d`, mai percentuale inventata. Piani pagati: completions illimitato nascosto salvo `copilotCredits.showCompletionsStatusBar`. Nel Free anche le completions mostrano data probabile di esaurimento in icona ⌨/tooltip, dashboard e finestra Autocompletamento solo quando il trend completions supera il 100% e la data calcolata cade prima del reset/scadenza piano; se cade al reset o dopo, nessuna data di esaurimento.
+
+## Beginner guide: work hours, leave hours and hourly trend
+
+Primary calculation is in **work hours**; weighted days are a secondary view. Declared editable defaults: work `09:00-18:00`, lunch `13:00-14:00`, **8-hour** day. Partial period example: bought Jan 10, reset Feb 1, 15 workdays × 8 = **120 hours**, Pro 1,500 credits = **12.50 credits/hour**. A 4-hour leave on an 8-hour day is half a workable day: period becomes 116 hours, budget **12.93/hour**. Calendar is editable anytime, including per-day start/end/lunch override, undo/reset/history. Budget credits/hour = plan credits ÷ period hours; real average = used ÷ elapsed work hours; trend = average/hour × period hours, updated each refresh using today's elapsed scheduled hours. Daily table shows workable hours and credits per day. Exhaustion date only when trend >100% and estimated date is before plan reset.
+
+## Ollama, current-chat provider and separate completions
+
+Selectable provider **Copilot / Ollama / Both**. Official Ollama APIs: `GET https://ollama.com/api/balance` and `GET https://ollama.com/api/usage?range=30d&group_by=model` with a Bearer API key; new usage may be delayed, rate limit 10 requests/minute. **API key only in VS Code SecretStorage**, never settings, logs, SQLite or globalState. Updatable `plans.json`: Pay as you go $0 per-token, Pro $20/month or $200/year with $60 monthly usage credits, Max $100/month with $300, local unlimited with declared statistics. Included-credit reset follows the `/api/balance` period/subscription-start day, including annual plans, not the 1st. Legacy session/weekly remaining percentages are shown without inventing an allowance. Pay as you go without `ollamaBudgetUsd` shows spend/purchased balance and no invented percentage.
+
+Two main status indicators always show provider+plan: **🤖 chat** and **⌨ completions**, with independent colours/trend 📈 and tooltips. Examples: Ollama Pro chat + Copilot Free completions; Copilot Pro chat + local Ollama completions ∞. Clicking 🤖 opens the chat QuickPick Copilot/Ollama Pro/local Ollama/Automatic with ✓ current and per-chat association. Clicking ⌨ opens a separate completions QuickPick Copilot/Ollama cloud/local Ollama/None, global/workspace scope; completions are not per chat. VS Code status bar has no native dropdown: command-anchored QuickPick, declared.
+
+Multiple chats use active chat-tab association when identifiable and switch Copilot↔Ollama on tab/editor change. Declared API limit: VS Code does not expose a generic chat session id, generic active chat or picker model change; real detection only from a **Router 60s Tech** participant request (`request.model`), otherwise manual association, last used or settings/model inference, always labelled, never faked. Other provider compact/hidden is configurable. Work-hour/calendar/leave pacing, 📈 date only when trend >100% and before reset, task/model breakdown (Ollama API provides no task: Other/Unclassified unless manual tag), separate guardrail, Router 60s Tech with configurable Ollama models, SQLite schema v9 provider-separated history. Mock API tests, no real account in tests.
+![Ollama detail (sample data)](images/ollama.png)

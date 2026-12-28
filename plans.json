@@ -1,0 +1,61 @@
+{
+  "note": "Copilot AI Credits e Ollama usage credits USD. Entitlement/balance account ha precedenza. Ollama reset: periodo balance API, giorno inizio abbonamento.",
+  "plans": {
+    "business": {
+      "aiCredits": 1900,
+      "perUserPool": true
+    },
+    "enterprise": {
+      "aiCredits": 3900,
+      "perUserPool": true
+    },
+    "free": {
+      "aiCredits": null,
+      "completions": 2000
+    },
+    "legacyPro": {
+      "premiumRequests": 300
+    },
+    "legacyProPlus": {
+      "premiumRequests": 1500
+    },
+    "max": {
+      "aiCredits": 20000
+    },
+    "pro": {
+      "aiCredits": 1500
+    },
+    "proPlus": {
+      "aiCredits": 7000
+    }
+  },
+  "schemaVersion": 1,
+  "source": "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
+  "updatedAt": "2026-12-28",
+  "ollama": {
+    "source": "https://ollama.com/pricing",
+    "plans": {
+      "payAsYouGo": {
+        "priceUsd": 0,
+        "includedUsd": 0,
+        "concurrentRequests": 3
+      },
+      "pro": {
+        "priceUsd": 20,
+        "annualPriceUsd": 200,
+        "includedUsd": 60,
+        "concurrentRequests": 3
+      },
+      "max": {
+        "priceUsd": 100,
+        "includedUsd": 300,
+        "concurrentRequests": 10
+      },
+      "local": {
+        "priceUsd": 0,
+        "includedUsd": null,
+        "unlimited": true
+      }
+    }
+  }
+}
