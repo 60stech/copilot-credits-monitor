@@ -21,6 +21,7 @@ import { fetchOllamaCloud, fetchOllamaLocalModels, ollamaBreakdown, ollamaPlanLa
 import { CurrentChatModel, ChatProvider, mapModelToProvider, inferCurrentProvider, formatCurrentProvider, providerLabel, sourceLabel } from './currentProvider';
 import { chatTabIdentity, resolveSessionProvider, associateSessionProvider, SessionProviderMap, providerForMode } from './sessionProvider';
 import { CompletionsProvider, formatChatIndicator, formatCompletionsIndicator, completionsProviderLabel } from './completionsProvider';
+import { AiStatusKind, effectiveOllamaCloudPlan, resolveAiStatusKind } from './statusProvider';
 import * as path from 'path';
 import * as os from 'os';
 import { DayMarks, DayType, MarkChange, PermessoHours, normalizeDayMarks, normalizePermessoHours, normalizeWorkdayHours, validatePermessoHours, dayWeights, nonWorkingDates, applyMark, applyPermessoHours, undoMark, undoPermessoHours, resetMonthMarks, resetMonthPermessoHours, suggestMonthMarks, renderCalendarHtml, CalendarView, DayCreditUsage, DaySchedules, DaySchedule, normalizeDaySchedules, validateDaySchedule, dayWorkHoursMap } from './calendar';
@@ -43,6 +44,7 @@ const CURRENT_CHAT_PARTICIPANT_KEY = 'copilotCredits.currentChatParticipant';
 const CURRENT_CHAT_LAST_KEY = 'copilotCredits.currentChatLastUsed';
 const SESSION_PROVIDER_MAP_KEY = 'copilotCredits.sessionProviderMap';
 const OLLAMA_SECRET_KEY = 'copilotCredits.ollamaApiKey';
+const LAST_OLLAMA_CLOUD_PLAN_KEY = 'copilotCredits.lastOllamaCloudPlan';
 const ROUTER_USER_PROMPT_DISMISSED_KEY = 'copilotCredits.routerUserPromptDismissed';
 
 let statusBar: vscode.StatusBarItem;
@@ -91,6 +93,23 @@ function guardrailFor(context: vscode.ExtensionContext, todayPercent: number | n
   return evaluateGuardrail(todayPercent, context.globalState.get<GuardrailState | null>(key, null), todayKey(), guardrailConfig());
 }
 function providerMode(): ProviderMode { return cfg().get<ProviderMode>('provider', 'copilot'); }
+function configuredOllamaPlan(): string { return cfg().get<string>('ollamaPlan', 'pro'); }
+function effectiveCloudPlan(context: vscode.ExtensionContext): string {
+  return effectiveOllamaCloudPlan(configuredOllamaPlan(), context.globalState.get<string | null>(LAST_OLLAMA_CLOUD_PLAN_KEY, null));
+}
+async function rememberCloudPlan(context: vscode.ExtensionContext, plan: string): Promise<void> {
+  if (plan && plan !== 'local') await context.globalState.update(LAST_OLLAMA_CLOUD_PLAN_KEY, plan);
+}
+function aiStatusKind(context: vscode.ExtensionContext, current = currentChat(context).current): AiStatusKind {
+  return resolveAiStatusKind({
+    providerMode: providerMode(),
+    currentProvider: current.provider,
+    currentSource: current.source,
+    ollamaPlan: configuredOllamaPlan(),
+    copilotQuotaAvailable: Boolean(lastQuota?.premium || lastQuota?.chat || lastQuota?.completions),
+    ollamaCloudAvailable: Boolean(ollamaPacing(context, effectiveCloudPlan(context))),
+  });
+}
 function activeChatTab() {
   const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
   return chatTabIdentity({ label: tab?.label, viewType: (tab?.input as { viewType?: string } | undefined)?.viewType });
@@ -232,8 +251,8 @@ async function refresh(context: vscode.ExtensionContext, interactive = false): P
   updateStatusBar(context);
 }
 
-function ollamaEntitlementCents(): { cents: number; remainingCents: number; usedTodayCents: number | undefined; label: string; sourceLabel: string } {
-  const plan = cfg().get<string>('ollamaPlan', 'pro');
+function ollamaEntitlementCents(planOverride?: string): { cents: number; remainingCents: number; usedTodayCents: number | undefined; label: string; sourceLabel: string } {
+  const plan = planOverride ?? configuredOllamaPlan();
   const balance = lastOllama?.balance;
   const budgetUsd = cfg().get<number>('ollamaBudgetUsd', 0);
   const resolved = resolveOllamaIncludedUsd({
@@ -260,10 +279,10 @@ function ollamaEntitlementCents(): { cents: number; remainingCents: number; used
   };
 }
 
-function ollamaPacing(context: vscode.ExtensionContext) {
-  const plan = cfg().get<string>('ollamaPlan', 'pro');
+function ollamaPacing(context: vscode.ExtensionContext, planOverride?: string) {
+  const plan = planOverride ?? effectiveCloudPlan(context);
   if (plan === 'local' || !lastOllama?.balance || lastOllama.balance.kind === 'legacy') return null;
-  const ent = ollamaEntitlementCents();
+  const ent = ollamaEntitlementCents(plan);
   if (ent.cents <= 0) return null;
   const pacing = pacingFor(context, ent.cents, ent.remainingCents, ent.usedTodayCents, {
     resetAt: lastOllama.balance.periodUntil,
@@ -273,7 +292,11 @@ function ollamaPacing(context: vscode.ExtensionContext) {
 }
 
 async function refreshOllama(context: vscode.ExtensionContext, interactive = false): Promise<void> {
-  const plan = cfg().get<string>('ollamaPlan', 'pro');
+  const configuredPlan = configuredOllamaPlan();
+  const plan = effectiveCloudPlan(context);
+  const needsCloud = configuredPlan !== 'local'
+    || currentChat(context).current.provider === 'ollama-cloud'
+    || completionsProvider(context) === 'ollama-cloud';
   let localModels: string[] = [];
   let localError: string | null = null;
   try {
@@ -281,7 +304,7 @@ async function refreshOllama(context: vscode.ExtensionContext, interactive = fal
   } catch (e) {
     localError = `Server locale Ollama non raggiungibile (${cfg().get<string>('ollamaLocalBaseUrl', 'http://localhost:11434')}): statistiche locali n/d.`;
   }
-  if (plan === 'local') {
+  if (configuredPlan === 'local' && !needsCloud) {
     lastOllama = { balance: null, usage: null, localModels, fetchedAt: new Date().toISOString(), stale: false, error: null, localError };
     await context.globalState.update(LAST_OLLAMA_KEY, lastOllama);
     return;
@@ -290,7 +313,7 @@ async function refreshOllama(context: vscode.ExtensionContext, interactive = fal
   if (!apiKey) {
     const error = 'API key Ollama assente: usa «Copilot Credits: imposta API key Ollama» (SecretStorage VS Code).';
     lastOllama = { balance: lastOllama?.balance ?? null, usage: lastOllama?.usage ?? null, localModels, fetchedAt: lastOllama?.fetchedAt ?? new Date().toISOString(), stale: Boolean(lastOllama), error, localError };
-    if (interactive) vscode.window.showWarningMessage(`Copilot Credits: ${error}`);
+    if (interactive && aiStatusKind(context) === 'ollama-cloud') vscode.window.showWarningMessage(`Copilot Credits: ${error}`);
     return;
   }
   try {
@@ -299,7 +322,7 @@ async function refreshOllama(context: vscode.ExtensionContext, interactive = fal
     await context.globalState.update(LAST_OLLAMA_KEY, lastOllama);
     const breakdown = ollamaBreakdown(cloud.usage, context.globalState.get<string | null>(SESSION_CATEGORY_KEY, null));
     await context.globalState.update(OLLAMA_BREAKDOWN_KEY, breakdown);
-    const ent = ollamaEntitlementCents();
+    const ent = ollamaEntitlementCents(effectiveCloudPlan(context));
     if (ent.cents > 0) {
       creditsDb?.insertSnapshot({
         timestamp: new Date().toISOString(), plan, quotaType: 'ollama-credits', provider: 'ollama',
@@ -580,22 +603,23 @@ function copilotAiSegment(context: vscode.ExtensionContext, label?: string): Sta
   };
 }
 
-function ollamaAiSegment(context: vscode.ExtensionContext, label?: string): StatusSegmentBundle {
-  const plan = cfg().get<string>('ollamaPlan', 'pro');
+function ollamaLocalAiSegment(label?: string): StatusSegmentBundle {
+  return {
+    segment: { circle: '🟢', icon: '🤖', label: label ?? 'Ollama locale', percentUsed: null, unlimited: true },
+    tooltip: `AI Ollama locale: illimitato, statistiche dichiarate, nessun budget cloud. Modelli locali: ${lastOllama?.localModels.join(', ') || 'n/d'}.${lastOllama?.localError ? ` ${lastOllama.localError}` : ''}`,
+    color: 'green', locked: false,
+  };
+}
+
+function ollamaCloudAiSegment(context: vscode.ExtensionContext, label?: string): StatusSegmentBundle {
+  const plan = effectiveCloudPlan(context);
   const planLabel = ollamaPlanLabel(plan);
-  if (plan === 'local') {
-    return {
-      segment: { circle: '🟢', icon: '🤖', label: label ?? 'Ollama locale', percentUsed: null, unlimited: true },
-      tooltip: `AI Ollama locale: illimitato, statistiche dichiarate. Modelli locali: ${lastOllama?.localModels.join(', ') || 'n/d'}.${lastOllama?.localError ? ` ${lastOllama.localError}` : ''}`,
-      color: 'green', locked: false,
-    };
-  }
-  const op = ollamaPacing(context);
+  const op = ollamaPacing(context, plan);
   if (!op) {
     const usedUsd = lastOllama?.usage?.totals.usageUsd ?? null;
     return {
       segment: { circle: '⚪', icon: '🤖', label: label ?? `Ollama ${planLabel}`, percentUsed: null, unavailableLabel: usedUsd === null ? 'n/d' : `$${usedUsd.toFixed(2)}` },
-      tooltip: `AI Ollama ${planLabel}: percentuale n/d dichiarata${usedUsd === null ? '' : `, $${usedUsd.toFixed(2)} usati`}. ${lastOllama?.error ?? 'Balance/budget non disponibile.'}`,
+      tooltip: `AI Ollama cloud ${planLabel}: budget n/d dichiarato${usedUsd === null ? '' : `, $${usedUsd.toFixed(2)} usati`}. ${lastOllama?.error ?? 'Balance/budget non disponibile: imposta API key Ollama in SecretStorage o un budget personale.'} Il segmento completions resta visibile con il suo cerchio indipendente.`,
       color: 'unknown', locked: false,
     };
   }
@@ -610,12 +634,16 @@ function ollamaAiSegment(context: vscode.ExtensionContext, label?: string): Stat
       trendPercent: op.pacing.projectedPercent,
       exhaustionShort: cfg().get<boolean>('showExhaustionInStatusBar', true) ? formatExhaustionShort(op.pacing) : null,
     },
-    tooltip: `AI Ollama ${planLabel}: ${op.pacing.monthPercent.toFixed(1)}% periodo, $${(op.pacing.used / 100).toFixed(2)}/$${(op.cents / 100).toFixed(2)} usati, $${(op.remainingCents / 100).toFixed(2)} rimasti, ${today}, trend fine periodo ${op.pacing.projectedPercent.toFixed(1)}%. Cerchio AI indipendente soglie ${status.indicator?.orangeAbove ?? 85}/${status.indicator?.redAbove ?? 95} su max(attuale, trend). ${guardrail.message} Fonte limiti: ${op.sourceLabel}; reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC. ${formatResetRemaining(op.pacing)}.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''}`,
+    tooltip: `AI Ollama cloud ${planLabel}: ${op.pacing.monthPercent.toFixed(1)}% periodo, $${(op.pacing.used / 100).toFixed(2)}/$${(op.cents / 100).toFixed(2)} usati, $${(op.remainingCents / 100).toFixed(2)} rimasti, ${today}, trend fine periodo ${op.pacing.projectedPercent.toFixed(1)}%. Cerchio AI indipendente soglie ${status.indicator?.orangeAbove ?? 85}/${status.indicator?.redAbove ?? 95} su max(attuale, trend). ${guardrail.message} Fonte limiti: ${op.sourceLabel}; reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC. ${formatResetRemaining(op.pacing)}.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''}`,
     color: status.color, locked: guardrail.locked,
   };
 }
 
-function completionsSegment(context: vscode.ExtensionContext, aiKind: 'copilot' | 'ollama'): StatusSegmentBundle {
+function ollamaAiSegment(context: vscode.ExtensionContext, kind: AiStatusKind, label?: string): StatusSegmentBundle {
+  return kind === 'ollama-local' ? ollamaLocalAiSegment(label) : ollamaCloudAiSegment(context, label);
+}
+
+function completionsSegment(context: vscode.ExtensionContext, aiKind: AiStatusKind): StatusSegmentBundle {
   const provider = completionsProvider(context);
   const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
   if (provider === 'none') {
@@ -627,14 +655,15 @@ function completionsSegment(context: vscode.ExtensionContext, aiKind: 'copilot' 
   }
   if (provider === 'ollama-local') {
     return {
-      segment: { circle: '🟢', icon: '⌨', label: aiKind === 'ollama' && cfg().get<string>('ollamaPlan', 'pro') === 'local' ? '' : 'Ollama locale', percentUsed: null, unlimited: true },
+      segment: { circle: '🟢', icon: '⌨', label: aiKind === 'ollama-local' ? '' : 'Ollama locale', percentUsed: null, unlimited: true },
       tooltip: 'Autocompletamento Ollama locale: illimitato, statistiche dichiarate. Provider completions globale/workspace, separato da AI chat.',
       color: 'green', locked: false,
     };
   }
   if (provider === 'ollama-cloud') {
-    const planLabel = ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro'));
-    const op = ollamaPacing(context);
+    const cloudPlan = effectiveCloudPlan(context);
+    const planLabel = ollamaPlanLabel(cloudPlan);
+    const op = ollamaPacing(context, cloudPlan);
     if (!op) {
       return {
         segment: { circle: '⚪', icon: '⌨', label: `Ollama ${planLabel}`, percentUsed: null },
@@ -645,7 +674,7 @@ function completionsSegment(context: vscode.ExtensionContext, aiKind: 'copilot' 
     const status = pacingStatus(op.pacing);
     return {
       segment: {
-        circle: status.circle, icon: '⌨', label: aiKind === 'ollama' ? 'stesso budget' : `Ollama ${planLabel}`,
+        circle: status.circle, icon: '⌨', label: aiKind === 'ollama-cloud' ? 'stesso budget' : `Ollama ${planLabel}`,
         percentUsed: op.pacing.monthPercent,
         usedLabel: `$${(op.pacing.used / 100).toFixed(2)}/$${(op.cents / 100).toFixed(2)}`,
         trendPercent: op.pacing.projectedPercent,
@@ -698,14 +727,15 @@ function updateCompactStatusBar(context: vscode.ExtensionContext): void {
   ollamaStatusBar.hide();
 
   const { current, note } = currentChat(context);
-  const mode = providerMode();
-  const useOllama = mode === 'ollama' || providerForMode(current.provider) === 'ollama';
+  const kind = aiStatusKind(context, current);
   const completionProvider = completionsProvider(context);
-  const bothCopilot = !useOllama && completionProvider === 'copilot';
-  const ai = useOllama
-    ? ollamaAiSegment(context)
-    : copilotAiSegment(context, bothCopilot ? effectiveCopilotPlanDisplay() : undefined);
-  const completions = completionsSegment(context, useOllama ? 'ollama' : 'copilot');
+  const bothCopilot = kind === 'copilot' && completionProvider === 'copilot';
+  const ai = kind === 'copilot'
+    ? copilotAiSegment(context, bothCopilot ? effectiveCopilotPlanDisplay() : undefined)
+    : ollamaAiSegment(context, kind);
+  // Completions sempre presente come secondo segmento/cerchio, anche se
+  // il budget Ollama cloud e' n/d.
+  const completions = completionsSegment(context, kind);
 
   statusBar.text = formatCombinedStatusBar({ ai: ai.segment, completions: completions.segment, locked: ai.locked || completions.locked });
   const worst = worstStatusColor(ai.color, completions.color);
@@ -714,8 +744,8 @@ function updateCompactStatusBar(context: vscode.ExtensionContext): void {
   statusBar.tooltip = `${ai.tooltip}\n${completions.tooltip}\nChat corrente: ${providerLabel(current.provider)}${current.model ? ` · ${current.model}` : ''} (${note}; ${sourceLabel(current.source)}). Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`;
   statusBar.show();
 
-  if (useOllama) maybeAlertOllama(context, ollamaPacing(context));
-  else maybeAlertCopilot(context, currentPacing(context));
+  if (kind === 'ollama-cloud') maybeAlertOllama(context, ollamaPacing(context, effectiveCloudPlan(context)));
+  else if (kind === 'copilot') maybeAlertCopilot(context, currentPacing(context));
 }
 
 function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void {
@@ -726,17 +756,18 @@ function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void 
     return;
   }
   const { current, note } = currentChat(context);
+  const kind = aiStatusKind(context, current);
   const copilot = currentPacing(context);
-  const ollama = ollamaPacing(context);
-  const isOllama = providerForMode(current.provider) === 'ollama';
-  const pacing = isOllama ? ollama?.pacing : copilot?.pacing;
-  const planLabel = isOllama ? ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')) : effectiveCopilotPlanDisplay();
+  const ollama = kind === 'ollama-cloud' ? ollamaPacing(context, effectiveCloudPlan(context)) : null;
+  const pacing = kind === 'ollama-cloud' ? ollama?.pacing : kind === 'copilot' ? copilot?.pacing : null;
+  const resolvedProviderLabel = kind === 'ollama-local' ? 'Ollama locale' : kind === 'ollama-cloud' ? 'Ollama cloud' : 'Copilot';
+  const planLabel = kind === 'ollama-local' ? '∞' : kind === 'ollama-cloud' ? ollamaPlanLabel(effectiveCloudPlan(context)) : effectiveCopilotPlanDisplay();
   const ind = pacing ? usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
-  const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
-  currentProviderStatusBar.text = current.provider === 'unknown'
+  const circle = kind === 'ollama-local' ? '🟢' : !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+  currentProviderStatusBar.text = current.provider === 'unknown' && kind === 'copilot' && !copilot
     ? formatCurrentProvider(current, true)
     : formatChatIndicator({ language: uiLanguage(),
-      circle, providerLabel: providerLabel(current.provider), planLabel, model: current.model,
+      circle, providerLabel: resolvedProviderLabel, planLabel, model: current.model,
       percentUsed: pacing?.monthPercent ?? null, trendPercent: pacing?.projectedPercent ?? null,
       exhaustionShort: cfg().get<boolean>('showExhaustionInStatusBar', true) && pacing ? formatExhaustionShort(pacing) : null,
       current: true, selectorOnly: true,
@@ -761,7 +792,8 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
   const provider = completionsProvider(context);
   const initialSnap = lastQuota?.completions;
   const meteredCopilot = Boolean(initialSnap && !initialSnap.unlimited && initialSnap.entitlement > 0);
-  const shouldShowExtended = provider !== 'copilot'
+  const shouldShowExtended = aiStatusKind(context) !== 'copilot'
+    || provider !== 'copilot'
     || effectiveCopilotPlan().plan === 'free'
     || meteredCopilot
     || cfg().get<boolean>('showCompletionsStatusBar', false);
@@ -780,11 +812,12 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
     return;
   }
   if (provider === 'ollama-cloud') {
-    const op = ollamaPacing(context);
+    const cloudPlan = effectiveCloudPlan(context);
+    const op = ollamaPacing(context, cloudPlan);
     const ind = op ? usageIndicator(op.pacing.monthPercent, op.pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
     const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
     completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(),
-      circle, provider, planLabel: ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')),
+      circle, provider, planLabel: ollamaPlanLabel(cloudPlan),
       percentUsed: op?.pacing.monthPercent ?? null, usedLabel: op ? `$${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)} usati` : undefined, remainingLabel: op ? `$${(op.remainingCents/100).toFixed(2)} rimasti` : undefined, remaining: null,
       trendPercent: op?.pacing.projectedPercent ?? null,
       exhaustionShort: showExh && op ? formatExhaustionShort(op.pacing) : null,
@@ -813,43 +846,41 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
 
 function updateOllamaStatusBar(context: vscode.ExtensionContext): void {
   const mode = providerMode();
-  const plan = cfg().get<string>('ollamaPlan', 'pro');
   const current = currentChat(context).current;
-  const isCurrent = providerForMode(current.provider) === 'ollama';
-  // Compatto: Ollama e' gia' nel segmento AI se corrente/modalita' Ollama.
-  // Esteso modalita' Ollama: e' l'item principale, non un duplicato separato.
-  if (statusBarFormat() === 'compatto' || mode === 'ollama' || (mode === 'copilot' && !isCurrent)) { ollamaStatusBar.hide(); return; }
+  const kind = aiStatusKind(context, current);
+  // Compatto: un solo item combinato. Esteso: se il segmento AI principale
+  // e' gia' Ollama locale/cloud, niente duplicato separato. L'item separato
+  // resta solo come altro provider in modalita' Entrambi con main Copilot.
+  if (statusBarFormat() === 'compatto' || kind !== 'copilot' || mode !== 'both') { ollamaStatusBar.hide(); return; }
   const display = cfg().get<string>('currentChatProviderDisplay', 'evidenzia-altro-compatto');
-  const compactOther = display === 'evidenzia-altro-compatto' && !isCurrent && current.provider !== 'unknown';
-  if (display === 'evidenzia-altro-nascosto' && !isCurrent && current.provider !== 'unknown') { ollamaStatusBar.hide(); return; }
+  if (display === 'evidenzia-altro-nascosto') { ollamaStatusBar.hide(); return; }
+  const compactOther = display === 'evidenzia-altro-compatto';
   const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
-  if (plan === 'local') {
-    ollamaStatusBar.text = formatOllamaStatusBar({ language: uiLanguage(), circle: '🟢', planLabel: 'Locale', monthPercent: null, local: true, compact: compactOther, current: isCurrent });
-    ollamaStatusBar.tooltip = `Ollama locale illimitato. Modelli: ${lastOllama?.localModels.join(', ') || 'n/d'}. Statistiche dichiarate, nessun costo cloud. Click: dettaglio Ollama.`;
+  if (configuredOllamaPlan() === 'local') {
+    ollamaStatusBar.text = '🟢 🤖 Ollama locale ∞';
+    ollamaStatusBar.color = '#3fb950';
+    ollamaStatusBar.tooltip = `Altro provider Ollama locale: illimitato, statistiche dichiarate, nessun budget cloud. Modelli: ${lastOllama?.localModels.join(', ') || 'n/d'}. Click: dettaglio Ollama.`;
     ollamaStatusBar.show(); return;
   }
-  const op = ollamaPacing(context);
-  if (!op) {
-    const usedUsd = lastOllama?.usage?.totals.usageUsd ?? null;
-    ollamaStatusBar.text = formatOllamaStatusBar({ language: uiLanguage(), circle: '⚪', planLabel: ollamaPlanLabel(plan), monthPercent: null, usedUsd, compact: compactOther, current: isCurrent });
-    ollamaStatusBar.tooltip = lastOllama?.error ?? 'Ollama: balance/budget non disponibile, percentuale n/d dichiarata. Click: dettaglio Ollama e impostazione API key SecretStorage.';
-    ollamaStatusBar.show(); return;
-  }
+  const cloudPlan = effectiveCloudPlan(context);
+  const op = ollamaPacing(context, cloudPlan);
+  // Inferenza debole/altro provider cloud senza balance: non mostrare un
+  // separato "Ollama Pro budget n/d" che ruba spazio a Copilot+completions.
+  if (!op) { ollamaStatusBar.hide(); return; }
   const ind = usageIndicator(op.pacing.monthPercent, op.pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95));
   const circle = ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
   const guardrail = guardrailFor(context, op.pacing.todayPercentOfBase, 'ollama');
   ollamaStatusBar.text = formatOllamaStatusBar({ language: uiLanguage(),
-    circle, planLabel: ollamaPlanLabel(plan), monthPercent: op.pacing.monthPercent,
+    circle, planLabel: ollamaPlanLabel(cloudPlan), monthPercent: op.pacing.monthPercent,
     todayPercent: op.pacing.todayPercentOfBase, trendPercent: op.pacing.projectedPercent,
     exhaustionShort: showExh ? formatExhaustionShort(op.pacing) : null,
-    remainingUsd: op.remainingCents / 100, usedUsd: op.pacing.used / 100, totalUsd: op.cents / 100, locked: guardrail.locked, compact: compactOther, current: isCurrent,
+    remainingUsd: op.remainingCents / 100, usedUsd: op.pacing.used / 100, totalUsd: op.cents / 100, locked: guardrail.locked, compact: compactOther, current: false,
   });
   ollamaStatusBar.color = ind.color === 'red' ? '#e5534b' : ind.color === 'orange' ? '#f0883e' : '#3fb950';
-  ollamaStatusBar.tooltip = `Ollama ${ollamaPlanLabel(plan)} (fonte limiti: ${op.sourceLabel}). ${guardrail.message} Usati $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)}, trend ${op.pacing.projectedPercent.toFixed(1)}%, reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC. ${formatResetRemaining(op.pacing)}.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''} API key solo SecretStorage. Click: dettaglio Ollama.`;
+  ollamaStatusBar.tooltip = `Altro provider Ollama cloud ${ollamaPlanLabel(cloudPlan)} (fonte limiti: ${op.sourceLabel}). ${guardrail.message} Usati $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)}, trend ${op.pacing.projectedPercent.toFixed(1)}%, reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC. ${formatResetRemaining(op.pacing)}.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''} API key solo SecretStorage. Click: dettaglio Ollama.`;
   ollamaStatusBar.show();
   maybeAlertOllama(context, op);
 }
-
 
 function updateStatusBar(context: vscode.ExtensionContext): void {
   if (statusBarFormat() === 'compatto') {
@@ -862,15 +893,15 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
   updateCurrentProviderStatusBar(context);
   updateOllamaStatusBar(context);
   updateCompletionsIndicator(context);
-  const mode = providerMode();
   const current = currentChat(context).current;
+  const kind = aiStatusKind(context, current);
   statusBar.command = 'copilotCredits.quickMenu';
-  if (mode === 'ollama') {
-    const ai = ollamaAiSegment(context);
-    const plan = cfg().get<string>('ollamaPlan', 'pro');
-    const op = ollamaPacing(context);
-    if (plan === 'local') {
-      statusBar.text = formatOllamaStatusBar({ language: uiLanguage(), circle: '🟢', planLabel: 'Locale', monthPercent: null, local: true, current: providerForMode(current.provider) === 'ollama' });
+  if (kind !== 'copilot') {
+    const ai = ollamaAiSegment(context, kind);
+    const plan = effectiveCloudPlan(context);
+    const op = kind === 'ollama-cloud' ? ollamaPacing(context, plan) : null;
+    if (kind === 'ollama-local') {
+      statusBar.text = '🟢 🤖 Ollama locale ∞';
     } else if (op) {
       const guardrail = guardrailFor(context, op.pacing.todayPercentOfBase, 'ollama');
       statusBar.text = formatOllamaStatusBar({
@@ -879,7 +910,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
         trendPercent: op.pacing.projectedPercent,
         exhaustionShort: cfg().get<boolean>('showExhaustionInStatusBar', true) ? formatExhaustionShort(op.pacing) : null,
         remainingUsd: op.remainingCents / 100, usedUsd: op.pacing.used / 100, totalUsd: op.cents / 100,
-        locked: guardrail.locked, current: providerForMode(current.provider) === 'ollama',
+        locked: guardrail.locked, current: current.provider === 'ollama-cloud',
       });
     } else {
       statusBar.text = `⚪ 🤖 Ollama ${ollamaPlanLabel(plan)} n/d`;
@@ -967,12 +998,13 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
 }
 
 function ollamaDashboardData(context: vscode.ExtensionContext) {
-  const op = ollamaPacing(context);
   const current = currentChat(context);
+  const kind = aiStatusKind(context, current.current);
+  const op = kind === 'ollama-local' ? null : ollamaPacing(context, effectiveCloudPlan(context));
   return {
     providerMode: providerMode(),
     ollama: lastOllama,
-    ollamaPlan: cfg().get<string>('ollamaPlan', 'pro'),
+    ollamaPlan: kind === 'ollama-local' ? 'local' : effectiveCloudPlan(context),
     ollamaPacing: op?.pacing ?? null,
     ollamaEntitlementCents: op?.cents ?? 0,
     ollamaBreakdown: context.globalState.get<Breakdown | null>(OLLAMA_BREAKDOWN_KEY, null),
@@ -1330,7 +1362,11 @@ async function guidedSettings(context: vscode.ExtensionContext): Promise<void> {
       { label: 'Locale — illimitato', id: 'local' },
       { label: 'Legacy — limiti sessione/settimana', id: 'legacy' },
     ], { title: 'Piano Ollama' });
-    if (plan) await cfg().update('ollamaPlan', plan.id, vscode.ConfigurationTarget.Global);
+    if (plan) {
+      if (plan.id === 'local') await rememberCloudPlan(context, configuredOllamaPlan());
+      else await rememberCloudPlan(context, plan.id);
+      await cfg().update('ollamaPlan', plan.id, vscode.ConfigurationTarget.Global);
+    }
     if (plan && plan.id !== 'local') {
       const keyChoice = await vscode.window.showQuickPick(['Imposta API key Ollama in SecretStorage', 'Salta'], { title: 'API key Ollama' });
       if (keyChoice?.startsWith('Imposta')) await setOllamaApiKeyCommand(context);
@@ -1500,8 +1536,16 @@ async function saveCurrentChatSelection(context: vscode.ExtensionContext, select
     const map = associateSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab, selected);
     await context.globalState.update(SESSION_PROVIDER_MAP_KEY, map);
   }
-  if (selected.provider === 'ollama-cloud') await cfg().update('ollamaPlan', cfg().get<string>('ollamaPlan', 'pro') === 'local' ? 'pro' : cfg().get<string>('ollamaPlan', 'pro'), vscode.ConfigurationTarget.Global);
-  if (selected.provider === 'ollama-local') await cfg().update('ollamaPlan', 'local', vscode.ConfigurationTarget.Global);
+  if (selected.provider === 'ollama-cloud') {
+    const restored = effectiveCloudPlan(context);
+    await rememberCloudPlan(context, restored);
+    await cfg().update('ollamaPlan', restored, vscode.ConfigurationTarget.Global);
+  }
+  if (selected.provider === 'ollama-local') {
+    // Non sovrascrivere ollamaPlan: una chat locale non cancella il piano
+    // cloud salvato (es. Pro). Il segmento AI usa il provider corrente.
+    await rememberCloudPlan(context, configuredOllamaPlan());
+  }
   updateStatusBar(context);
   vscode.window.showInformationMessage(`Copilot Credits: chat corrente ${formatCurrentProvider(selected)}${tab?.isChatLike ? ` associata a «${tab.label}»` : ''}.`);
 }
@@ -1514,7 +1558,7 @@ async function selectCompletionsProviderCommand(context: vscode.ExtensionContext
   const check = (provider: CompletionsProvider) => current === provider ? '✓ ' : '';
   const picked = await vscode.window.showQuickPick<Item>([
     { label: `${check('copilot')}⌨ Copilot ${effectiveCopilotPlanDisplay()}`, id: 'copilot', description: 'completions Copilot, separato da AI chat' },
-    { label: `${check('ollama-cloud')}⌨ Ollama cloud ${ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro'))}`, id: 'ollama-cloud', description: 'budget crediti Ollama, API non separa completions' },
+    { label: `${check('ollama-cloud')}⌨ Ollama cloud ${ollamaPlanLabel(effectiveCloudPlan(context))}`, id: 'ollama-cloud', description: 'budget crediti Ollama, API non separa completions' },
     { label: `${check('ollama-local')}⌨ Ollama locale ∞`, id: 'ollama-local', description: 'illimitato, statistiche dichiarate' },
     { label: `${check('none')}⌨ Nessuno`, id: 'none' },
     { label: `${scope === 'global' ? '✓ ' : ''}🌐 Ambito globale`, id: 'scope-global' },
@@ -1547,6 +1591,7 @@ export function activate(context: vscode.ExtensionContext): void {
   currentProviderStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.selector);
   currentProviderStatusBar.command = 'copilotCredits.selectCurrentChatProvider';
   context.subscriptions.push(statusBar, completionsStatusBar, ollamaStatusBar, currentProviderStatusBar);
+  void rememberCloudPlan(context, configuredOllamaPlan());
   context.subscriptions.push(
     vscode.commands.registerCommand('copilotCredits.refresh', () => refresh(context, true)),
     vscode.commands.registerCommand('copilotCredits.openDashboard', () => openDashboard(context)),
