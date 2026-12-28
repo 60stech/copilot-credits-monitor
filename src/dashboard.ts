@@ -1,4 +1,6 @@
-import { Pacing, usageIndicator, Indicator, formatExhaustion, formatPeriod, formatTrend, isWorkday, dateKey } from './pacing';
+import { Pacing, usageIndicator, Indicator, formatExhaustion, formatPeriod, formatTrend, formatResetRemaining, isWorkday, dateKey } from './pacing';
+import { UiLanguage, t, formatNumber, localeFor } from './i18n';
+import { formatInTimeZone, toZonedPseudo } from './timezone';
 import { Breakdown } from './csv';
 import { QuotaSnapshot } from './quota';
 import { computePacing } from './pacing';
@@ -60,6 +62,8 @@ export interface DashboardData {
   ollamaHistoryMonths?: MonthUsage[];
   currentChat?: CurrentChatModel | null;
   currentChatNote?: string;
+  language?: UiLanguage;
+  timeZone?: string;
 }
 
 function esc(s: string): string {
@@ -155,14 +159,14 @@ function indicatorExplanation(ind: Indicator, currentPercent: number, trendPerce
   const colorName = ind.color === 'red' ? 'rosso' : ind.color === 'orange' ? 'arancione' : 'verde';
   return `Cerchio ${colorName}: determinato da ${metric}, la metrica peggiore tra attuale ${currentPercent.toFixed(1)}% e trend ${trendPercent.toFixed(1)}%. Soglie: arancione sopra ${ind.orangeAbove}%, rosso sopra ${ind.redAbove}%.`;
 }
-function quotaSection(title: string, snap: QuotaSnapshot | null | undefined, workdays: number[], holidays: string[], note: string, orangeAbove = 85, redAbove = 95, unit = 'crediti', now = new Date(), resetDate: string | null = null, periodStartDate: string | null = null, periodStartSource: 'setting' | 'first-snapshot' = 'setting', extra: { dayTypes?: Record<string,string>; permessoHours?: PermessoHours; workdayHours?: number; schedule?: DashboardData['schedule']; daySchedules?: DaySchedules; holidaysRaw?: string[] } = {}): string {
+function quotaSection(title: string, snap: QuotaSnapshot | null | undefined, workdays: number[], holidays: string[], note: string, orangeAbove = 85, redAbove = 95, unit = 'crediti', now = new Date(), resetDate: string | null = null, periodStartDate: string | null = null, periodStartSource: 'setting' | 'first-snapshot' = 'setting', extra: { dayTypes?: Record<string,string>; permessoHours?: PermessoHours; workdayHours?: number; schedule?: DashboardData['schedule']; daySchedules?: DaySchedules; holidaysRaw?: string[]; timeZone?: string; language?: UiLanguage } = {}): string {
   if (!snap) return `<h2>${esc(title)}</h2><p class="muted">Snapshot non presente nella risposta dell'endpoint quota: nessun dato da mostrare, nessuna percentuale inventata. ${esc(note)}</p>`;
   if (snap.unlimited || snap.entitlement <= 0) return `<h2>${esc(title)}</h2><p><strong>Illimitato</strong> secondo lo snapshot dell'endpoint quota. ${esc(note)}</p>`;
   const std = extra.workdayHours ?? 8;
   const dayHours = dayWorkHoursMap({ marks: (extra.dayTypes ?? {}) as DayMarks, permessoHours: extra.permessoHours, schedules: extra.daySchedules, standardHours: std, workdays, holidays: extra.holidaysRaw ?? holidays, from: new Date(now.getFullYear(), now.getMonth()-2, 1), to: new Date(now.getFullYear(), now.getMonth()+2, 0) });
   const todaySched = extra.daySchedules?.[dateKey(now)];
   const sched = todaySched ? { workStartTime: todaySched.start, workEndTime: todaySched.end, lunchStartTime: todaySched.lunchStart ?? '', lunchEndTime: todaySched.lunchEnd ?? '' } : extra.schedule;
-  const p = computePacing({ entitlement: snap.entitlement, remaining: snap.remaining, now, workdays, holidays, dayWeights: dayWeights((extra.dayTypes ?? {}) as DayMarks, extra.permessoHours, std), dayHours, workdayHours: extra.workdayHours, ...sched, resetAt: resetDate, periodStartAt: periodStartDate, periodStartSource });
+  const p = computePacing({ entitlement: snap.entitlement, remaining: snap.remaining, now, workdays, holidays, dayWeights: dayWeights((extra.dayTypes ?? {}) as DayMarks, extra.permessoHours, std), dayHours, workdayHours: extra.workdayHours, ...sched, resetAt: resetDate, periodStartAt: periodStartDate, periodStartSource, timeZone: extra.timeZone, language: extra.language, daySchedules: extra.daySchedules });
   const ind = usageIndicator(p.monthPercent, p.projectedPercent, orangeAbove, redAbove);
   const color = indicatorColor(ind);
   return `<h2><span class="dot" style="background:${color}" title="${esc(indicatorExplanation(ind, p.monthPercent, p.projectedPercent))}"></span>${esc(title)}</h2><p class="muted">${esc(indicatorExplanation(ind, p.monthPercent, p.projectedPercent))}</p><div class="cards">
@@ -186,7 +190,7 @@ function guardrailSection(d: DashboardData): string {
     if (c.suggestions.length) html += `<ul>${c.suggestions.map((x) => `<li><strong>${esc(x.category)}</strong>: costo medio ${x.avgCreditsPerRequest === null ? 'n/d' : x.avgCreditsPerRequest.toFixed(1) + ' crediti/riga'} (${x.requests} righe), tetto suggerito ${x.suggestedCapCredits} crediti/giorno. ${esc(x.advice)}</li>`).join('')}</ul>`;
   }
   if (r) {
-    html += `<h2>Piano di router 60s Tech (${esc(r.preset)})</h2><p class="muted">Profilo selezionabile in VS Code: <strong>Router 60s Tech</strong>. ${esc(r.note)}${r.estimatedMonthCredits ? ` Stima mese da storico: ${r.estimatedMonthCredits} crediti.` : ''} Preset contesto chat: <strong>${esc(r.contextPreset ?? r.preset)}</strong> (file rilevanti solo, limiti righe/token per task, riassunto sessione/compaction, nuova chat a cambio task, contesto stabile prima del variabile, esclusioni file grandi/binari/generati proposte in .copilotignore con avviso non ufficiale). ${r.contextSavingText ? esc(r.contextSavingText) : ''} Applica/aggiorna con «Copilot Credits: piano router modelli» (anteprima diff, conferma, backup, rollback, sezione gestita con marcatori, mai scrittura senza conferma).</p><p><a class="navitem" href="command:copilotCredits.routerRestoreDefault">Ripristina Router 60s Tech predefinito</a></p><p class="muted">Ripristino originale di installazione: anteprima diff, conferma, backup versione corrente, solo sezioni gestite, modifiche fuori marcatori preservate, annullabile con rollback.</p>`;
+    html += `<h2>Piano di router 60s Tech (${esc(r.preset)})</h2><p class="muted">Profilo selezionabile in VS Code: <strong>Router 60s Tech</strong>. ${esc(r.note)}${r.estimatedMonthCredits ? ` Stima mese da storico: ${r.estimatedMonthCredits} crediti.` : ''} Preset contesto chat: <strong>${esc(r.contextPreset ?? r.preset)}</strong> (file rilevanti solo, limiti righe/token per task, riassunto sessione/compaction, nuova chat a cambio task, contesto stabile prima del variabile, esclusioni file grandi/binari/generati proposte in .copilotignore con avviso non ufficiale). ${r.contextSavingText ? esc(r.contextSavingText) : ''} Applica/aggiorna con «Copilot Credits: piano router modelli» (anteprima diff, conferma, backup, rollback, sezione gestita con marcatori, mai scrittura senza conferma).</p><p><a class="navitem" href="command:copilotCredits.installRouterUserAgent">Installa Router 60s Tech nella selezione agenti</a> <a class="navitem" href="command:copilotCredits.routerPlan">Applica solo workspace</a> <a class="navitem" href="command:copilotCredits.routerRestoreDefault">Ripristina Router 60s Tech predefinito</a></p><p class="muted">Ripristino originale di installazione: anteprima diff, conferma, backup versione corrente, solo sezioni gestite, modifiche fuori marcatori preservate, annullabile con rollback.</p>`;
     html += `<table><thead><tr><th>Task</th><th>Economico</th><th>Premium escalation</th><th class="num">Tetto task</th><th class="num">% giorno</th></tr></thead><tbody>${r.rules.map((x) => `<tr><td>${esc(x.category)}</td><td>${esc(x.economyModel)}</td><td>${esc(x.premiumModel)}</td><td class="num">${x.taskBudgetCredits}</td><td class="num">${x.dayBudgetPercent}%</td></tr>`).join('')}</tbody></table>`;
   }
   return html;
@@ -323,10 +327,31 @@ function ollamaSection(d: DashboardData): string {
 function completionsDedicated(d: DashboardData): string {
   const now = Number.isNaN(Date.parse(d.fetchedAt)) ? new Date() : new Date(d.fetchedAt);
   return `<p class="muted">Finestra dedicata all'autocompletamento: nel piano Free questa è la sezione aperta dal click sull'icona ⌨ in status bar, separata dall'icona 🤖 modelli/chat. Colori 85/95 indipendenti.</p>
-  ${quotaSection('Autocompletamento (completions / next edit suggestions)', d.completions, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Nei piani pagati completions e next edit suggestions sono illimitate e fuori dal meter AI Credits; nel Free sono note 2.000 completions/mese. Se lo snapshot dice illimitato o è assente, non viene calcolata nessuna percentuale.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'completions', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays })}
-  ${quotaSection('Chat / modelli (snapshot quota separato)', d.chat, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Contatore modelli/chat separato dalle completions: aprilo in dettaglio dalla vista Modelli e task.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'crediti modelli', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays })}`;
+  ${quotaSection('Autocompletamento (completions / next edit suggestions)', d.completions, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Nei piani pagati completions e next edit suggestions sono illimitate e fuori dal meter AI Credits; nel Free sono note 2.000 completions/mese. Se lo snapshot dice illimitato o è assente, non viene calcolata nessuna percentuale.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'completions', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays, timeZone: d.timeZone ?? d.pacing.timeZone, language: d.language ?? d.pacing.language })}
+  ${quotaSection('Chat / modelli (snapshot quota separato)', d.chat, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Contatore modelli/chat separato dalle completions: aprilo in dettaglio dalla vista Modelli e task.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'crediti modelli', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays, timeZone: d.timeZone ?? d.pacing.timeZone, language: d.language ?? d.pacing.language })}`;
 }
 
+const EN_REPLACEMENTS: [string, string][] = [
+  ['Modelli e task','Models and tasks'],['Autocompletamento','Autocomplete'],['crediti e locale','credits and local'],
+  ['Aggiornato','Updated'],['dati non freschi: ultimo valore noto','stale data: last known value'],['DATI DI ESEMPIO','SAMPLE DATA'],
+  ['Budget giorno ricalcolato','Recalculated daily budget'],['crediti/giorno pesato per arrivare al reset','weighted credits/day to reach reset'],
+  ['ore lavorative rimanenti fino al reset','work hours remaining until reset'],['Consumo giornaliero (snapshot locali)','Daily usage (local snapshots)'],
+  ['Consumo per tipologia di task','Usage by task type'],['Storico uso','Usage history'],['Insights: migliorare il consumo','Insights: improve usage'],
+  ['Crediti consumati ogni giorno — mese corrente','Credits used each day — current month'],['Andamento orario crediti/ora','Hourly credits/hour trend'],
+  ['Guardrail crediti e auto-calibratura','Credit guardrail and auto-calibration'],['Piano di router 60s Tech','Router 60s Tech plan'],
+  ['Per modello','By model'],['Per categoria task','By task category'],['Nome','Name'],['Crediti','Credits'],
+  ['Proiezione fine periodo','Period-end projection'],['Illimitato','Unlimited'],['locale illimitato','local unlimited'],
+  ['ore lavorative','work hours'],['crediti/ora','credits/hour'],['giorno lavorativo','workday'],['giorni lavorativi','workdays'],
+  ['festività','holiday'],['ferie','vacation'],['permesso','leave'],['lavorativo','workday'],['weekend/non lavorativo','weekend/non-workday'],
+  ['Completions e next edit suggestions sono fuori dal meter nei piani pagati.','Completions and next edit suggestions are outside the meter on paid plans.'],
+  ['Endpoint quota interno non documentato: puo','Undocumented internal quota endpoint: may'],
+];
+export function localizeHtml(html: string, lang: UiLanguage): string {
+  if (lang !== 'en') return html;
+  let out = html.replace('<html lang="it">', '<html lang="en">');
+  for (const [it, en] of EN_REPLACEMENTS) out = out.split(it).join(en);
+  return out;
+}
 export function renderDashboard(d: DashboardData): string {
   const p = d.pacing;
   const now = Number.isNaN(Date.parse(d.fetchedAt)) ? new Date() : new Date(d.fetchedAt);
@@ -339,7 +364,7 @@ export function renderDashboard(d: DashboardData): string {
     ? `<div class="chart">${d.series.map((s) => `<div class="col" title="${esc(s.day)}: ${s.used.toFixed(1)} crediti"><div class="colfill" style="height:${Math.max(2, (s.used / maxDay) * 100).toFixed(0)}%"></div><span>${esc(s.day.slice(8))}</span></div>`).join('')}</div>`
     : '<p class="muted">Nessuno snapshot locale ancora: la serie giornaliera si costruisce con i refresh.</p>';
 
-  return `<!DOCTYPE html><html lang="it"><head><meta charset="utf-8">
+  const html = `<!DOCTYPE html><html lang="${(d.language ?? p.language) === 'en' ? 'en' : 'it'}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
 <style>
 body{font-family:var(--vscode-font-family,system-ui,sans-serif);color:var(--vscode-foreground,#e6edf3);background:var(--vscode-editor-background,#0d1117);padding:20px;max-width:880px;margin:0 auto}
@@ -368,7 +393,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px 8px;b
 .warn{border:1px solid #f0883e;border-radius:8px;padding:10px 12px;font-size:13px;margin:12px 0}
 </style></head><body>
 <h1>${d.view === 'models' ? 'Modelli e task' : d.view === 'completions' ? 'Autocompletamento' : d.view === 'ollama' ? 'Ollama — crediti e locale' : 'Copilot / Ollama — crediti'} ${esc(d.planLabel)}</h1>
-<p class="muted">Aggiornato ${esc(d.fetchedAt)}${d.stale ? ' (dati non freschi: ultimo valore noto)' : ''}${d.resetDate ? ` · reset ${esc(d.resetDate)}` : ''}${d.sampleData ? ' · <strong>DATI DI ESEMPIO</strong>' : ''}</p>
+<p class="muted">${esc(formatResetRemaining(p))}</p>
+<p class="muted">Aggiornato ${esc(Number.isNaN(Date.parse(d.fetchedAt)) ? d.fetchedAt : formatInTimeZone(new Date(d.fetchedAt), p.timeZone, localeFor(p.language)))}${d.stale ? ' (dati non freschi: ultimo valore noto)' : ''}${d.resetDate ? ` · reset ${esc(d.resetDate)}` : ''}${d.sampleData ? ' · <strong>DATI DI ESEMPIO</strong>' : ''}</p>
 ${viewNav(d.view ?? 'dashboard')}
 ${d.currentChat ? `<div class="indicator"><span>${esc(formatCurrentProvider(d.currentChat))}</span><span class="muted">${esc(d.currentChatNote ?? sourceLabel(d.currentChat.source))}. Click indicatore provider in status bar: QuickPick/dropdown ancorato comando (VS Code status bar non ha dropdown nativo).</span></div>` : ''}
 ${d.error ? `<div class="warn">${esc(d.error)}</div>` : ''}
@@ -380,7 +406,7 @@ ${d.view === 'completions' ? completionsDedicated(d) : d.view === 'ollama' ? oll
 <div class="card"><div class="lab">Oggi vs budget giorno</div><div class="big">${todayPct === null ? '—' : todayPct.toFixed(0) + '%'}</div>${bar(todayPct ?? 0, todayColor)}<div class="muted">budget oggi ${p.dailyBudgetToday.toFixed(1)} crediti su ${p.todayWorkHours.toFixed(1)}h lavorabili, trascorse ${p.elapsedWorkHoursToday.toFixed(1)}h${p.outsideWorkSchedule ? ' · fuori orario: trend fermo salvo consumo reale registrato' : ''}</div></div>
 <div class="card"><div class="lab">Proiezione fine periodo</div><div class="big">${p.projectedPercent.toFixed(0)}%</div><div class="muted">${p.projectedMonthEnd.toFixed(0)} crediti · ${esc(formatTrend(p))}${formatExhaustion(p) ? `<br><strong>${esc(formatExhaustion(p) as string)}</strong>` : ''}</div></div>
 <div class="card"><div class="lab">Crediti/ora media reale</div><div class="big">${p.creditsPerHourAverage.toFixed(2)}</div><div class="muted">budget ${p.creditsPerHourBudget.toFixed(2)}/ora · ore trascorse ${p.elapsedWorkHours.toFixed(1)}/${p.periodWorkHours.toFixed(1)}h · vista secondaria ${p.avgPerWorkdayElapsed.toFixed(1)}/giorno pesato</div></div>
-<div class="card"><div class="lab">Budget giorno ricalcolato</div><div class="big">${p.dailyBudgetRecalculated.toFixed(1)}</div><div class="muted">crediti/giorno pesato per arrivare al reset (${(p.remainingWorkHoursToday+p.remainingWorkHoursAfterToday).toFixed(1)} ore lavorative rimaste incluse oggi)${formatExhaustion(p) ? ` · ${esc(formatExhaustion(p) as string)}` : ''}</div></div>
+<div class="card"><div class="lab">Budget giorno ricalcolato</div><div class="big">${p.dailyBudgetRecalculated.toFixed(1)}</div><div class="muted">crediti/giorno pesato per arrivare al reset (${formatNumber(p.language, p.remainingWorkHoursUntilReset, 1)} ore lavorative rimanenti fino al reset, timezone ${esc(p.timeZoneLabel)})${formatExhaustion(p) ? ` · ${esc(formatExhaustion(p) as string)}` : ''}</div></div>
 </div>
 <h2>Consumo giornaliero (snapshot locali)</h2>${chart}${hourlySection(d)}
 ${breakdownRectangles(d)}
@@ -390,9 +416,10 @@ ${d.ollama ? ollamaSection(d) : ''}
 ${guardrailSection(d)}
 ${historySection(d)}
 ${insightsSection(d)}
-${d.view === 'models' ? '' : `${quotaSection('Autocompletamento (completions / next edit suggestions)', d.completions, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Nei piani pagati completions e next edit suggestions sono illimitate e fuori dal meter AI Credits; nel Free sono note 2.000 completions/mese. Se lo snapshot dice illimitato, non viene calcolata nessuna percentuale.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'completions', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays })}
-${quotaSection('Chat (snapshot quota)', d.chat, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Snapshot chat dell endpoint quota, se presente: puo essere illimitato o assente a seconda del piano.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'crediti modelli', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays })}`}
+${d.view === 'models' ? '' : `${quotaSection('Autocompletamento (completions / next edit suggestions)', d.completions, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Nei piani pagati completions e next edit suggestions sono illimitate e fuori dal meter AI Credits; nel Free sono note 2.000 completions/mese. Se lo snapshot dice illimitato, non viene calcolata nessuna percentuale.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'completions', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays, timeZone: d.timeZone ?? d.pacing.timeZone, language: d.language ?? d.pacing.language })}
+${quotaSection('Chat (snapshot quota)', d.chat, d.workdays ?? [1,2,3,4,5], d.holidays ?? [], 'Snapshot chat dell endpoint quota, se presente: puo essere illimitato o assente a seconda del piano.', d.orangeAbovePercent ?? 85, d.redAbovePercent ?? 95, 'crediti modelli', now, d.resetDate, d.periodStartDate ?? null, d.periodStartSource ?? 'setting', { dayTypes: d.dayTypes, permessoHours: d.permessoHours, workdayHours: d.workdayHours, schedule: d.schedule, daySchedules: d.daySchedules, holidaysRaw: d.holidays, timeZone: d.timeZone ?? d.pacing.timeZone, language: d.language ?? d.pacing.language })}`}
 `}
 <p class="muted">Completions e next edit suggestions sono fuori dal meter nei piani pagati. 1 credito AI = 0,01 $. Endpoint quota interno non documentato: puo' cambiare senza preavviso.</p>
 </body></html>`;
+  return localizeHtml(html, d.language ?? p.language);
 }

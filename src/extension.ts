@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
-import { computePacing, usageIndicator, PLAN_CREDITS, dateKey, formatExhaustion, formatExhaustionShort, formatPeriod } from './pacing';
+import { computePacing, usageIndicator, PLAN_CREDITS, dateKey, formatExhaustion, formatExhaustionShort, formatPeriod, formatResetRemaining } from './pacing';
+import { resolveTimeZone, dateKeyInTimeZone, toZonedPseudo, timeZoneLabel, isValidTimeZone, COMMON_TIME_ZONES, systemTimeZone } from './timezone';
+import { resolveLanguage, t, UiLanguage } from './i18n';
 import { fetchQuota, QuotaResult } from './quota';
 import { Snapshot, usedOnDay, dailySeries, pruneSnapshots } from './snapshots';
 import { parseUsageCsv, breakdownFromRows, Breakdown } from './csv';
@@ -20,7 +22,8 @@ import { CurrentChatModel, ChatProvider, mapModelToProvider, inferCurrentProvide
 import { chatTabIdentity, resolveSessionProvider, associateSessionProvider, SessionProviderMap, providerForMode } from './sessionProvider';
 import { CompletionsProvider, formatChatIndicator, formatCompletionsIndicator, completionsProviderLabel } from './completionsProvider';
 import * as path from 'path';
-import { DayMarks, DayType, MarkChange, PermessoHours, normalizeDayMarks, normalizePermessoHours, normalizeWorkdayHours, validatePermessoHours, dayWeights, nonWorkingDates, applyMark, applyPermessoHours, undoMark, undoPermessoHours, resetMonthMarks, resetMonthPermessoHours, suggestMonthMarks, renderCalendarHtml, DaySchedules, DaySchedule, normalizeDaySchedules, validateDaySchedule, dayWorkHoursMap } from './calendar';
+import * as os from 'os';
+import { DayMarks, DayType, MarkChange, PermessoHours, normalizeDayMarks, normalizePermessoHours, normalizeWorkdayHours, validatePermessoHours, dayWeights, nonWorkingDates, applyMark, applyPermessoHours, undoMark, undoPermessoHours, resetMonthMarks, resetMonthPermessoHours, suggestMonthMarks, renderCalendarHtml, CalendarView, DayCreditUsage, DaySchedules, DaySchedule, normalizeDaySchedules, validateDaySchedule, dayWorkHoursMap } from './calendar';
 import { resolveWorkSchedule } from './pacing';
 
 const SNAP_KEY = 'copilotCredits.snapshots';
@@ -40,6 +43,7 @@ const CURRENT_CHAT_PARTICIPANT_KEY = 'copilotCredits.currentChatParticipant';
 const CURRENT_CHAT_LAST_KEY = 'copilotCredits.currentChatLastUsed';
 const SESSION_PROVIDER_MAP_KEY = 'copilotCredits.sessionProviderMap';
 const OLLAMA_SECRET_KEY = 'copilotCredits.ollamaApiKey';
+const ROUTER_USER_PROMPT_DISMISSED_KEY = 'copilotCredits.routerUserPromptDismissed';
 
 let statusBar: vscode.StatusBarItem;
 let completionsStatusBar: vscode.StatusBarItem;
@@ -59,6 +63,9 @@ let dbFilePath = '';
 function cfg() {
   return vscode.workspace.getConfiguration('copilotCredits');
 }
+function uiLanguage(): UiLanguage { return resolveLanguage(cfg().get<string>('language', 'auto'), vscode.env.language); }
+function uiTimeZone(): string { return resolveTimeZone(cfg().get<string>('timeZone', '')).timeZone; }
+function todayKey(): string { return dateKeyInTimeZone(new Date(), uiTimeZone()); }
 
 function classifyOptions(context?: vscode.ExtensionContext) {
   const manualTags = { ...cfg().get<Record<string, string>>('taskCategoryManualTags', {}) };
@@ -81,7 +88,7 @@ function guardrailConfig() {
 }
 function guardrailFor(context: vscode.ExtensionContext, todayPercent: number | null, provider: 'copilot' | 'ollama' = 'copilot') {
   const key = provider === 'ollama' ? OLLAMA_GUARDRAIL_KEY : GUARDRAIL_KEY;
-  return evaluateGuardrail(todayPercent, context.globalState.get<GuardrailState | null>(key, null), dateKey(new Date()), guardrailConfig());
+  return evaluateGuardrail(todayPercent, context.globalState.get<GuardrailState | null>(key, null), todayKey(), guardrailConfig());
 }
 function providerMode(): ProviderMode { return cfg().get<ProviderMode>('provider', 'copilot'); }
 function activeChatTab() {
@@ -225,7 +232,7 @@ function ollamaEntitlementCents(): { cents: number; remainingCents: number; used
   if (includedRemaining !== null && resolved.value > 0) remainingUsd = includedRemaining;
   else if (allowanceUsd > 0 && usageUsd !== null) remainingUsd = Math.max(0, allowanceUsd - usageUsd);
   else remainingUsd = balance?.purchasedBalanceUsd ?? 0;
-  const today = dateKey(new Date());
+  const today = todayKey();
   const todayBucket = lastOllama?.usage?.buckets.find((b) => b.from.slice(0, 10) === today);
   return {
     cents: Math.round(allowanceUsd * 100),
@@ -327,11 +334,12 @@ function pacingFor(context: vscode.ExtensionContext, entitlement: number, remain
     entitlement, remaining, now: new Date(),
     workdays: cfg().get<number[]>('workdays', [1, 2, 3, 4, 5]),
     holidays: excludedDates(), dayWeights: dayWeights(dayMarks(), permessoHours(), effectiveWorkdayHours()),
-    dayHours: dayWorkHoursMap({ marks: dayMarks(), permessoHours: permessoHours(), schedules: daySchedules(), standardHours: effectiveWorkdayHours(), workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: cfg().get<string[]>('holidays', []), from: new Date(new Date().getFullYear(), new Date().getMonth()-3, 1), to: new Date(new Date().getFullYear(), new Date().getMonth()+3, 0) }),
+    dayHours: dayWorkHoursMap({ marks: dayMarks(), permessoHours: permessoHours(), schedules: daySchedules(), standardHours: effectiveWorkdayHours(), workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: cfg().get<string[]>('holidays', []), from: (() => { const z = toZonedPseudo(new Date(), uiTimeZone()); return new Date(z.getFullYear(), z.getMonth()-3, 1); })(), to: (() => { const z = toZonedPseudo(new Date(), uiTimeZone()); return new Date(z.getFullYear(), z.getMonth()+3, 0); })() }),
     workdayHours: cfg().get<number>('workdayHours', 0),
-    ...(daySchedules()[dateKey(new Date())] ? { workStartTime: daySchedules()[dateKey(new Date())].start, workEndTime: daySchedules()[dateKey(new Date())].end, lunchStartTime: daySchedules()[dateKey(new Date())].lunchStart ?? '', lunchEndTime: daySchedules()[dateKey(new Date())].lunchEnd ?? '' } : scheduleSettings()),
+    ...(daySchedules()[todayKey()] ? { workStartTime: daySchedules()[todayKey()].start, workEndTime: daySchedules()[todayKey()].end, lunchStartTime: daySchedules()[todayKey()].lunchStart ?? '', lunchEndTime: daySchedules()[todayKey()].lunchEnd ?? '' } : scheduleSettings()),
     usedToday, resetAt: opts.resetAt !== undefined ? opts.resetAt : lastQuota?.quotaResetDate ?? null,
     periodStartAt: opts.periodStartAt !== undefined ? opts.periodStartAt : period.date, periodStartSource: period.source,
+    timeZone: cfg().get<string>('timeZone', ''), language: uiLanguage(), daySchedules: daySchedules(),
   });
 }
 
@@ -354,15 +362,18 @@ async function savePermessoHours(hours: PermessoHours): Promise<void> {
 }
 let calendarPanel: vscode.WebviewPanel | undefined;
 let calendarOffset = 0;
+let calendarView: CalendarView = 'planning';
+function calendarUsage(context:vscode.ExtensionContext,budget:number|null):Record<string,DayCreditUsage>{const out:Record<string,DayCreditUsage>={};const snaps=context.globalState.get<Snapshot[]>(SNAP_KEY,[]);const days=mergeDays(aggregateDays(snaps,uiTimeZone()),context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY,[]));for(const d of days)out[d.day]={date:d.day,credits:d.credits,budget,source:d.source==='csv'?'CSV':'snapshot delta',estimated:d.estimated,providerDetails:'Copilot'};for(const provider of ['copilot','ollama']){for(const d of creditsDb?.dailyUsageDetailed(provider)??[]){const cur=out[d.day]??{date:d.day,credits:0,budget};if(provider==='ollama'){cur.credits=(cur.credits??0)+d.credits;cur.providerDetails=[cur.providerDetails,'Ollama'].filter(Boolean).join(', ')}else if(!out[d.day])cur.credits=d.credits;if(d.completions)cur.completions=d.completions;cur.source=[cur.source,'SQLite'].filter(Boolean).join('+');out[d.day]=cur}const tasks=new Map<string,string[]>();for(const r of creditsDb?.dailyBreakdown(provider)??[]){const a=tasks.get(r.day)??[];a.push(`${provider} ${r.task}/${r.model} ${r.credits.toFixed(1)}`);tasks.set(r.day,a)}for(const [day,a] of tasks){const cur=out[day]??{date:day,credits:null,budget};cur.taskDetails=[cur.taskDetails,...a.slice(0,6)].filter(Boolean).join('; ');out[day]=cur}}const comp=lastQuota?.completions;const compBudget=comp&&!comp.unlimited&&comp.entitlement?comp.entitlement/Math.max(1,currentPacing(context)?.pacing.periodWorkdays??22):null;for(const u of Object.values(out))u.completionsBudget=compBudget;return out}
 const markUndoStack: MarkChange[] = [];
 function openCalendar(context: vscode.ExtensionContext): void {
   if (!calendarPanel) {
-    calendarPanel = vscode.window.createWebviewPanel('copilotCredits.calendar', 'Calendario festività/ferie/permessi', vscode.ViewColumn.One, { enableScripts: true });
+    calendarPanel = vscode.window.createWebviewPanel('copilotCredits.calendar', t(uiLanguage(), 'calendar'), vscode.ViewColumn.One, { enableScripts: true });
     calendarPanel.onDidDispose(() => { calendarPanel = undefined; });
-    calendarPanel.webview.onDidReceiveMessage(async (msg: { type: string; date?: string; dayType?: DayType; offset?: number; permessoHours?: number | null; workdayHours?: number; schedule?: DaySchedule }) => {
+    calendarPanel.webview.onDidReceiveMessage(async (msg: { type: string; view?: CalendarView; date?: string; dayType?: DayType; offset?: number; permessoHours?: number | null; workdayHours?: number; schedule?: DaySchedule }) => {
       const now = new Date();
-      const shown = new Date(now.getFullYear(), now.getMonth() + calendarOffset, 1);
-      if (msg.type === 'month') calendarOffset = msg.offset === 1 ? 1 : 0;
+      const zonedNow = toZonedPseudo(now, uiTimeZone()); const shown = new Date(zonedNow.getFullYear(), zonedNow.getMonth() + calendarOffset, 1);
+      if (msg.type === 'calendarView' && msg.view) { calendarView=msg.view; await context.globalState.update('copilotCredits.calendarView',calendarView); }
+      else if (msg.type === 'month') calendarOffset = msg.offset === 1 ? 1 : 0;
       else if ((msg.type === 'daySchedule' || msg.type === 'resetDaySchedule') && msg.date) {
         const beforeSchedule = daySchedules()[msg.date] ?? null;
         const afterSchedule = msg.type === 'resetDaySchedule' ? null : msg.schedule ?? null;
@@ -433,7 +444,7 @@ function openCalendar(context: vscode.ExtensionContext): void {
     });
   }
   const now = new Date();
-  const shown = new Date(now.getFullYear(), now.getMonth() + calendarOffset, 1);
+  const zonedNow = toZonedPseudo(now, uiTimeZone()); const shown = new Date(zonedNow.getFullYear(), zonedNow.getMonth() + calendarOffset, 1);
   const cur = currentPacing(context);
   calendarPanel.webview.html = renderCalendarHtml({
     year: shown.getFullYear(), month0: shown.getMonth(), marks: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), daySchedules: daySchedules(),
@@ -447,8 +458,8 @@ function openCalendar(context: vscode.ExtensionContext): void {
     } : null,
     nonce: Math.random().toString(36).slice(2),
     isNextMonth: calendarOffset === 1,
-    canUndo: markUndoStack.length > 0,
-    history: (creditsDb?.listDayMarkHistory(12) ?? []) as MarkChange[],
+    canUndo: markUndoStack.length > 0, language: uiLanguage(), timeZoneLabel: timeZoneLabel(uiTimeZone()),
+    history: (creditsDb?.listDayMarkHistory(12) ?? []) as MarkChange[], view: context.globalState.get<CalendarView>('copilotCredits.calendarView',calendarView), usage: calendarUsage(context,cur?.pacing.dailyBudgetBase??null), orangeAbove: cfg().get<number>('warnAtPercent',85), redAbove: cfg().get<number>('alertAtPercent',95),
   });
   calendarPanel.reveal(vscode.ViewColumn.One);
 }
@@ -458,7 +469,7 @@ function currentPacing(context: vscode.ExtensionContext) {
   if (!premium) return null;
   const { entitlement, label, sourceLabel } = planEntitlement(premium.entitlement);
   const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
-  const usedToday = usedOnDay(snaps, dateKey(new Date())) ?? undefined;
+  const usedToday = usedOnDay(snaps, todayKey()) ?? undefined;
   const pacing = pacingFor(context, entitlement, premium.remaining, usedToday);
   return { pacing, entitlement, label, sourceLabel, remaining: premium.remaining, snaps };
 }
@@ -474,7 +485,7 @@ function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void 
   const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
   currentProviderStatusBar.text = current.provider === 'unknown'
     ? formatCurrentProvider(current, true)
-    : formatChatIndicator({
+    : formatChatIndicator({ language: uiLanguage(),
       circle, providerLabel: providerLabel(current.provider), planLabel, model: current.model,
       percentUsed: pacing?.monthPercent ?? null, trendPercent: pacing?.projectedPercent ?? null,
       exhaustionShort: cfg().get<boolean>('showExhaustionInStatusBar', true) && pacing ? formatExhaustionShort(pacing) : null,
@@ -501,7 +512,7 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
   const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
   completionsStatusBar.command = 'copilotCredits.selectCompletionsProvider';
   if (provider === 'ollama-local' || provider === 'none') {
-    completionsStatusBar.text = formatCompletionsIndicator({ circle: '🟢', provider, planLabel: 'Locale', percentUsed: null, remaining: null, unlimited: provider === 'ollama-local' });
+    completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(), circle: '🟢', provider, planLabel: 'Locale', percentUsed: null, remaining: null, unlimited: provider === 'ollama-local' });
     completionsStatusBar.tooltip = provider === 'none'
       ? 'Autocompletamento: nessuno selezionato. Click: dropdown provider completions separato da AI chat.'
       : 'Autocompletamento Ollama locale: illimitato, statistiche dichiarate. Provider completions globale/workspace, non per singola chat. Click: dropdown separato.';
@@ -512,7 +523,7 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
     const op = ollamaPacing(context);
     const ind = op ? usageIndicator(op.pacing.monthPercent, op.pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
     const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
-    completionsStatusBar.text = formatCompletionsIndicator({
+    completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(),
       circle, provider, planLabel: ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')),
       percentUsed: op?.pacing.monthPercent ?? null, remaining: null,
       trendPercent: op?.pacing.projectedPercent ?? null,
@@ -526,7 +537,7 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
   const pacing = snap && !snap.unlimited && snap.entitlement > 0 ? pacingFor(context, snap.entitlement, snap.remaining) : null;
   const ind = pacing ? usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
   const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
-  completionsStatusBar.text = formatCompletionsIndicator({
+  completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(),
     circle, provider, planLabel: planDisplayNameForStatus(cfg().get<string>('plan', 'pro')),
     percentUsed: pacing?.monthPercent ?? null, remaining: snap && pacing ? snap.remaining : null,
     trendPercent: pacing?.projectedPercent ?? null,
@@ -551,28 +562,28 @@ function updateOllamaStatusBar(context: vscode.ExtensionContext): void {
   if (display === 'evidenzia-altro-nascosto' && !isCurrent && current.provider !== 'unknown') { ollamaStatusBar.hide(); return; }
   const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
   if (plan === 'local') {
-    ollamaStatusBar.text = formatOllamaStatusBar({ circle: '🟢', planLabel: 'Locale', monthPercent: null, local: true, compact: compactOther, current: isCurrent });
+    ollamaStatusBar.text = formatOllamaStatusBar({ language: uiLanguage(), circle: '🟢', planLabel: 'Locale', monthPercent: null, local: true, compact: compactOther, current: isCurrent });
     ollamaStatusBar.tooltip = `Ollama locale illimitato. Modelli: ${lastOllama?.localModels.join(', ') || 'n/d'}. Statistiche dichiarate, nessun costo cloud. Click: dettaglio Ollama.`;
     ollamaStatusBar.show(); return;
   }
   const op = ollamaPacing(context);
   if (!op) {
     const usedUsd = lastOllama?.usage?.totals.usageUsd ?? null;
-    ollamaStatusBar.text = formatOllamaStatusBar({ circle: '⚪', planLabel: ollamaPlanLabel(plan), monthPercent: null, usedUsd, compact: compactOther, current: isCurrent });
+    ollamaStatusBar.text = formatOllamaStatusBar({ language: uiLanguage(), circle: '⚪', planLabel: ollamaPlanLabel(plan), monthPercent: null, usedUsd, compact: compactOther, current: isCurrent });
     ollamaStatusBar.tooltip = lastOllama?.error ?? 'Ollama: balance/budget non disponibile, percentuale n/d dichiarata. Click: dettaglio Ollama e impostazione API key SecretStorage.';
     ollamaStatusBar.show(); return;
   }
   const ind = usageIndicator(op.pacing.monthPercent, op.pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95));
   const circle = ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
   const guardrail = guardrailFor(context, op.pacing.todayPercentOfBase, 'ollama');
-  ollamaStatusBar.text = formatOllamaStatusBar({
+  ollamaStatusBar.text = formatOllamaStatusBar({ language: uiLanguage(),
     circle, planLabel: ollamaPlanLabel(plan), monthPercent: op.pacing.monthPercent,
     todayPercent: op.pacing.todayPercentOfBase, trendPercent: op.pacing.projectedPercent,
     exhaustionShort: showExh ? formatExhaustionShort(op.pacing) : null,
     remainingUsd: op.remainingCents / 100, locked: guardrail.locked, compact: compactOther, current: isCurrent,
   });
   ollamaStatusBar.color = ind.color === 'red' ? '#e5534b' : ind.color === 'orange' ? '#f0883e' : '#3fb950';
-  ollamaStatusBar.tooltip = `Ollama ${ollamaPlanLabel(plan)} (fonte limiti: ${op.sourceLabel}). ${guardrail.message} Usati $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)}, trend ${op.pacing.projectedPercent.toFixed(1)}%, reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''} API key solo SecretStorage. Click: dettaglio Ollama.`;
+  ollamaStatusBar.tooltip = `Ollama ${ollamaPlanLabel(plan)} (fonte limiti: ${op.sourceLabel}). ${guardrail.message} Usati $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)}, trend ${op.pacing.projectedPercent.toFixed(1)}%, reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC. ${formatResetRemaining(op.pacing)}.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''} API key solo SecretStorage. Click: dettaglio Ollama.`;
   ollamaStatusBar.show();
   if (guardrail.locked && guardrail.lockedAtPercent !== null && ollamaGuardrailAlertedAt !== guardrail.lockedAtPercent) {
     ollamaGuardrailAlertedAt = guardrail.lockedAtPercent;
@@ -615,7 +626,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     ? pacingFor(context, compSnap.entitlement, compSnap.remaining)
     : null;
   const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
-  statusBar.text = formatStatusBar({
+  statusBar.text = formatStatusBar({ language: uiLanguage(),
     circle,
     exhaustionShort: showExh ? formatExhaustionShort(pacing) : null,
     planLabel: cur.label,
@@ -639,7 +650,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     const modelIndicator = chatPacing ? usageIndicator(chatPacing.monthPercent, chatPacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
     const compIndicator = compPacing ? usageIndicator(compPacing.monthPercent, compPacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
     const circleFor = (ind: typeof modelIndicator) => !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
-    const free = formatFreeIndicators({
+    const free = formatFreeIndicators({ language: uiLanguage(),
       modelCircle: circleFor(modelIndicator),
       completionsCircle: circleFor(compIndicator),
       modelPercent: chatPacing?.monthPercent ?? null,
@@ -669,7 +680,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
   if (isFree) { statusBar.tooltip += ' Click: finestra dedicata Modelli e task.'; completionsStatusBar.tooltip += ' Click: sezione autocompletamento dedicata.'; }
   const comp = lastQuota?.completions;
   const compText = !comp ? 'completions: snapshot assente' : comp.unlimited || comp.entitlement <= 0 ? 'completions: illimitato' : `completions: ${(comp.entitlement - comp.remaining).toFixed(0)}/${comp.entitlement.toFixed(0)}`;
-  if (!isFree) statusBar.tooltip = `Piano ${cur.label} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: finestra dedicata Modelli e task; menu/settings dalla navigazione o Palette comandi.`;
+  if (!isFree) statusBar.tooltip = `Piano ${cur.label} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}. ${formatResetRemaining(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: finestra dedicata Modelli e task; menu/settings dalla navigazione o Palette comandi.`;
   statusBar.show();
 
   if (indicator.color !== 'green' && alertedLevel !== indicator.color) {
@@ -711,7 +722,7 @@ function ollamaDashboardData(context: vscode.ExtensionContext) {
 
 function openDashboard(context: vscode.ExtensionContext, view: DashboardView = 'dashboard'): void {
   const cur = currentPacing(context);
-  const titles: Record<DashboardView, string> = { dashboard: 'Copilot Credits', models: 'Modelli e task', completions: 'Autocompletamento', ollama: 'Ollama dettaglio' };
+  const titles: Record<DashboardView, string> = { dashboard: 'Copilot Credits', models: t(uiLanguage(), 'modelsAndTasks'), completions: t(uiLanguage(), 'autocomplete'), ollama: 'Ollama' };
   let panel = panels.get(view);
   if (panel) panel.reveal(vscode.ViewColumn.One);
   else {
@@ -723,7 +734,7 @@ function openDashboard(context: vscode.ExtensionContext, view: DashboardView = '
     panel.webview.html = renderDashboard({
       view, taskCategories: classifyOptions(context).categories,
       planLabel: cfg().get('plan', 'pro'), entitlement: 0, remaining: 0,
-      pacing: computePacing({ entitlement: 0, remaining: 0, now: new Date() }),
+      pacing: computePacing({ entitlement: 0, remaining: 0, now: new Date(), timeZone: cfg().get<string>('timeZone', ''), language: uiLanguage() }), language: uiLanguage(), timeZone: uiTimeZone(),
       resetDate: null, fetchedAt: new Date().toISOString(), stale: true,
       error: lastError ?? 'Quota non letta: esegui «Copilot Credits: aggiorna».',
       series: [], breakdown: null, sampleData: false, completions: lastQuota?.completions ?? null, chat: lastQuota?.chat ?? null, workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: excludedDates(), dayTypes: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), schedule: scheduleSettings(), daySchedules: daySchedules(), snapshots: context.globalState.get<Snapshot[]>(SNAP_KEY, []), movingAverageWorkHours: cfg().get<number>('movingAverageWorkHours', 8), periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source, orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95), ...ollamaDashboardData(context),
@@ -748,13 +759,13 @@ function openDashboard(context: vscode.ExtensionContext, view: DashboardView = '
     workdays: cfg().get<number[]>('workdays', [1, 2, 3, 4, 5]),
     holidays: excludedDates(), dayTypes: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), schedule: scheduleSettings(), daySchedules: daySchedules(), snapshots: context.globalState.get<Snapshot[]>(SNAP_KEY, []), movingAverageWorkHours: cfg().get<number>('movingAverageWorkHours', 8),
     periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source,
-    historyDays: mergeDays(aggregateDays(cur.snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])),
-    historyMonths: aggregateMonths(mergeDays(aggregateDays(cur.snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []))),
-    insights: buildInsights({ contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), days: mergeDays(aggregateDays(cur.snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
+    historyDays: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])),
+    historyMonths: aggregateMonths(mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []))),
+    insights: buildInsights({ contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), days: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
     orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95),
     guardrail: guardrailFor(context, cur.pacing.todayPercentOfBase),
     calibration: buildCalibration({ breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), entitlement: cur.entitlement, used: cur.pacing.used, workdaysRemainingAfterToday: cur.pacing.workdaysRemainingAfterToday, todayWeight: cur.pacing.todayWeight * (1 - cur.pacing.todayScheduleFraction), projectedMonthEnd: cur.pacing.projectedMonthEnd }),
-    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), ...ollamaDashboardData(context),
+    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), language: uiLanguage(), timeZone: uiTimeZone(), ...ollamaDashboardData(context),
   });
 }
 
@@ -773,6 +784,41 @@ async function unlockGuardrailCommand(context: vscode.ExtensionContext, provider
   creditsDb?.logGuardrailUnlock(evaluation.state.date, evaluation.lockedAtPercent, evaluation.todayPercent, provider);
   updateStatusBar(context);
   vscode.window.showInformationMessage(`Copilot Credits: sbloccato fino al prossimo blocco ${evaluation.nextThresholdPercent}%. Reset automatico domani.`);
+}
+
+
+function routerUserAgentPath(): string {
+  return path.join(os.homedir(), '.copilot', 'agents', 'router-60s-tech.agent.md');
+}
+
+async function installRouterUserAgentCommand(context: vscode.ExtensionContext): Promise<void> {
+  const target = routerUserAgentPath();
+  const plan = routerPlanFor(context);
+  const content = plan.files[0].content;
+  const exists = fs.existsSync(target);
+  const confirm = await vscode.window.showWarningMessage(
+    `${exists ? 'Aggiornare' : 'Installare'} Router 60s Tech per tutti i workspace in ${target}? Dopo l'installazione apri una nuova Copilot Chat e seleziona agente «Router 60s Tech».${exists ? ' Il file esistente viene salvato come backup .bak con timestamp.' : ''}`,
+    { modal: true }, exists ? 'Aggiorna con backup' : 'Installa Router');
+  if (!confirm) return;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  let backup = '';
+  if (exists) {
+    backup = `${target}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    fs.copyFileSync(target, backup);
+  }
+  fs.writeFileSync(target, content, 'utf8');
+  await context.globalState.update(ROUTER_USER_PROMPT_DISMISSED_KEY, true);
+  vscode.window.showInformationMessage(`Copilot Credits: Router 60s Tech installato in ${target}.${backup ? ` Backup: ${backup}.` : ''} Apri una nuova Copilot Chat: selettore agente → Router 60s Tech. In alternativa participant @router60stech.`);
+}
+
+async function maybePromptRouterUserAgent(context: vscode.ExtensionContext): Promise<void> {
+  if (fs.existsSync(routerUserAgentPath())) return;
+  if (context.globalState.get<boolean>(ROUTER_USER_PROMPT_DISMISSED_KEY, false)) return;
+  const choice = await vscode.window.showInformationMessage(
+    'Router 60s Tech non è ancora nella selezione agenti: va installato una volta in ~/.copilot/agents. Vuoi installarlo per tutti i workspace?',
+    'Installa Router', 'Non ora', 'Non chiedere più');
+  if (choice === 'Installa Router') await installRouterUserAgentCommand(context);
+  else if (choice === 'Non chiedere più') await context.globalState.update(ROUTER_USER_PROMPT_DISMISSED_KEY, true);
 }
 
 async function routerPlanCommand(context: vscode.ExtensionContext): Promise<void> {
@@ -922,6 +968,8 @@ async function guidedSettings(context: vscode.ExtensionContext): Promise<void> {
     { label: 'Giorni lavorativi (lun-ven / lun-sab / tutti)', id: 'workdays' },
     { label: 'Calendario mese corrente: festività/ferie/permessi', id: 'calendar' },
     { label: 'Orario lavoro inizio/fine e pausa', id: 'schedule' },
+    { label: `Timezone IANA ore/reset (attuale ${uiTimeZone()})`, id: 'timezone' },
+    { label: `Lingua interfaccia Italiano/English (attuale ${uiLanguage()})`, id: 'language' },
     { label: 'Aggiungi festivita (YYYY-MM-DD)', id: 'holiday' },
     { label: 'Data inizio periodo/acquisto (periodo parziale)', id: 'periodStart' },
     { label: 'Soglie cerchio arancione/rosso % (default 85/95)', id: 'thresholds' },
@@ -932,7 +980,37 @@ async function guidedSettings(context: vscode.ExtensionContext): Promise<void> {
     { label: 'Apri Settings VS Code complete', id: 'all' },
   ], { title: 'Impostazioni guidate Copilot Credits' });
   if (!picked) return;
-  if (picked.id === 'schedule') {
+  if (picked.id === 'timezone') {
+    const lang = uiLanguage();
+    const choice = await vscode.window.showQuickPick([
+      { label: t(lang, 'timezoneSystem', { tz: systemTimeZone() }), id: '' },
+      ...COMMON_TIME_ZONES.map((tz) => ({ label: tz, id: tz })),
+      { label: t(lang, 'timezoneCustom'), id: '__custom__' },
+    ], { title: t(lang, 'chooseTimezone') });
+    if (choice) {
+      let value = choice.id;
+      if (value === '__custom__') {
+        const input = await vscode.window.showInputBox({ prompt: 'Timezone IANA, es. Europe/Rome', validateInput: (v) => isValidTimeZone(v.trim()) ? null : 'Timezone IANA non valido' });
+        if (input === undefined) return;
+        value = input.trim();
+      }
+      await cfg().update('timeZone', value, vscode.ConfigurationTarget.Global);
+      vscode.window.showInformationMessage(`Copilot Credits: timezone ${timeZoneLabel(uiTimeZone())}. ${lang === 'en' ? 'Work hours and reset recalculated.' : 'Ore lavorative e reset ricalcolati.'}`);
+    }
+  }
+  else if (picked.id === 'language') {
+    const lang = uiLanguage();
+    const choice = await vscode.window.showQuickPick([
+      { label: t(lang, 'languageAuto'), id: 'auto' },
+      { label: 'Italiano', id: 'it' },
+      { label: 'English', id: 'en' },
+    ], { title: t(lang, 'language') });
+    if (choice) {
+      await cfg().update('language', choice.id, vscode.ConfigurationTarget.Global);
+      vscode.window.showInformationMessage(choice.id === 'en' ? 'Copilot Credits: interface language English.' : 'Copilot Credits: lingua interfaccia Italiano.');
+    }
+  }
+  else if (picked.id === 'schedule') {
     const askTime = async (prompt: string, key: string, allowEmpty = false) => {
       const value = await vscode.window.showInputBox({ prompt, value: cfg().get<string>(key, ''), validateInput: (v) => (allowEmpty && v.trim() === '') || /^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim()) ? null : 'Formato HH:MM' });
       if (value !== undefined) await cfg().update(key, value.trim(), vscode.ConfigurationTarget.Global);
@@ -1034,7 +1112,7 @@ async function correctCategory(context: vscode.ExtensionContext): Promise<void> 
 
 async function exportHistory(context: vscode.ExtensionContext): Promise<void> {
   const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
-  const days = mergeDays(aggregateDays(snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []));
+  const days = mergeDays(aggregateDays(snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []));
   const target = await vscode.window.showSaveDialog({ filters: { CSV: ['csv'] }, defaultUri: vscode.Uri.file('copilot-credits-storico.csv') });
   if (!target) return;
   await vscode.workspace.fs.writeFile(target, Buffer.from(historyToCsv(days), 'utf8'));
@@ -1196,6 +1274,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('copilotCredits.setSessionCategory', () => setSessionCategory(context)),
     vscode.commands.registerCommand('copilotCredits.correctCategory', () => correctCategory(context)),
     vscode.commands.registerCommand('copilotCredits.unlockGuardrail', () => unlockGuardrailCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.installRouterUserAgent', () => installRouterUserAgentCommand(context)),
     vscode.commands.registerCommand('copilotCredits.routerPlan', () => routerPlanCommand(context)),
     vscode.commands.registerCommand('copilotCredits.routerRollback', () => routerRollbackCommand(context)),
     vscode.commands.registerCommand('copilotCredits.routerRestoreDefault', () => routerRestoreDefaultCommand(context)),
@@ -1253,6 +1332,7 @@ export function activate(context: vscode.ExtensionContext): void {
   void refresh(context);
   void maybeFetchRemotePlans(context);
   scheduleTimer(context);
+  void maybePromptRouterUserAgent(context);
 }
 
 function scheduleTimer(context: vscode.ExtensionContext): void {

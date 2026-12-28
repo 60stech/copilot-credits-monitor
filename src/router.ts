@@ -113,6 +113,7 @@ ${contextInstructions(contextPreset)}`;
 name: ${ROUTER_PROFILE_NAME}
 description: Piano di router 60s Tech - modello economico per task, premium solo escalation, tetti crediti
 model: ${economy}
+user-invocable: true
 tools: ['read', 'search', 'edit', 'execute']
 ---
 
