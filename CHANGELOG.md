@@ -1,3 +1,15 @@
+## 0.2.4 — 2026-12-28
+- Calendario: cliccare di nuovo un giorno già marcato con lo stesso tipo (es. Vacation/Ferie) lo riporta a Workday/Giorno lavorativo. Resta possibile selezionare Giorno lavorativo e cliccare il giorno.
+
+## 0.2.3 — 2026-12-28
+- Fix bug “exhausted” con piano usato solo al 4%: nei piani AI Credits il bucket vivo può essere `chat`, mentre `premium_interactions` arriva `has_quota:false`, entitlement/remaining 0. Il plugin ora sceglie il bucket con quota reale, usa `quota_remaining` preciso e fallback `percent_remaining`, completions resta separato.
+
+## 0.2.2 — 2026-12-28
+- Calendario dropdown Pianificazione/Crediti consumati/Entrambi, crediti data e % budget colore 85/95, assente, completions Free, tooltip provider/task/fonte snapshot/CSV/SQLite, IT/EN timezone.
+
+## 0.2.1 — 2026-12-28
+- Timezone IANA configurabile (`copilotCredits.timeZone`, vuoto=sistema): orario/calendario giorno locale/trend/esaurimento nel timezone con DST, reset Copilot UTC e periodo Ollama convertiti, ore lavorative rimanenti fino al reset in dashboard/tooltip. Lingua Italiano/English (`copilotCredits.language` auto/it/en), date/numeri locale coerenti.
+
 ## 0.2.0 — 2026-12-28
 - Ollama Pro/Max/Pay as you go/locale, API ufficiali balance/usage, SecretStorage, reset periodo abbonamento, provider Copilot/Ollama/Entrambi, status 🤖 chat e ⌨ completions separati provider+piano, dropdown QuickPick separati, associazione chat/switch, limite API VS Code dichiarato, SQLite v9 provider separato, mock test.
 
