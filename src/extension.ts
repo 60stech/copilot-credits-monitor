@@ -128,16 +128,33 @@ function routerPlanFor(context: vscode.ExtensionContext, projected = 0) {
 let remotePlans: PlansConfig | null = null;
 let remotePlansFetchedAt: string | null = null;
 
-function planEntitlement(quotaEntitlement: number): { entitlement: number; label: string; sourceLabel: string } {
-  const plan = cfg().get<string>('plan', 'pro');
+function effectiveCopilotPlan(): { plan: string; source: 'manual' | 'account-sku' | 'account-plan' | 'quota-fallback' | 'auto-unknown'; sourceLabel: string } {
+  const configured = cfg().get<string>('plan', 'auto');
+  if (configured && configured !== 'auto') return { plan: configured, source: 'manual', sourceLabel: 'impostazione manuale' };
+  if (lastQuota?.detectedPlan) {
+    const source = lastQuota.detectedPlanSource ?? 'account-plan';
+    return { plan: lastQuota.detectedPlan, source, sourceLabel: source === 'quota-fallback' ? 'rilevato da quota Free (premium assente, chat ≤200, completions 2000)' : 'rilevato da account GitHub' };
+  }
+  // Cache pre-0.2.6 senza SKU: stesso fallback prudente Free dagli snapshot.
+  const chat = lastQuota?.chat;
+  const completions = lastQuota?.completions;
+  if (lastQuota?.premium?.sourceBucket === 'chat' && chat && chat.entitlement > 0 && chat.entitlement <= 200 && completions?.entitlement === 2000) {
+    return { plan: 'free', source: 'quota-fallback', sourceLabel: 'rilevato da quota Free (premium assente, chat ≤200, completions 2000)' };
+  }
+  return { plan: 'auto', source: 'auto-unknown', sourceLabel: 'piano account non ancora rilevato' };
+}
+function effectiveCopilotPlanDisplay(): string { return planDisplayNameForStatus(effectiveCopilotPlan().plan); }
+
+function planEntitlement(quotaEntitlement: number): { entitlement: number; label: string; displayLabel: string; sourceLabel: string } {
+  const effective = effectiveCopilotPlan();
   const resolved = resolveLimit({
-    plan,
+    plan: effective.plan,
     override: cfg().get<number>('creditsOverride', 0),
     accountEntitlement: quotaEntitlement,
     remote: remotePlans,
     remoteFetchedAt: remotePlansFetchedAt,
   });
-  return { entitlement: resolved.value, label: plan, sourceLabel: resolved.sourceLabel };
+  return { entitlement: resolved.value, label: effective.plan, displayLabel: planDisplayNameForStatus(effective.plan), sourceLabel: `${resolved.sourceLabel}; piano ${effective.sourceLabel}` };
 }
 
 async function maybeFetchRemotePlans(context: vscode.ExtensionContext): Promise<void> {
@@ -153,7 +170,7 @@ async function maybeFetchRemotePlans(context: vscode.ExtensionContext): Promise<
     return;
   }
   if (!result.config) return; // fallback: ultimo valore buono in cache, poi bundled
-  const change = planLimitChange(remotePlans, result.config, cfg().get<string>('plan', 'pro'));
+  const change = planLimitChange(remotePlans, result.config, effectiveCopilotPlan().plan);
   remotePlans = result.config;
   remotePlansFetchedAt = new Date().toISOString();
   await context.globalState.update(REMOTE_PLANS_KEY, result.config);
@@ -197,7 +214,7 @@ async function refresh(context: vscode.ExtensionContext, interactive = false): P
       const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
       snaps.push({ at: new Date().toISOString(), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement });
       await context.globalState.update(SNAP_KEY, pruneSnapshots(snaps, 400));
-      creditsDb?.insertSnapshot({ timestamp: new Date().toISOString(), plan: cfg().get('plan', 'pro'), quotaType: 'premium', used: Math.max(0, quota.premium.entitlement - quota.premium.remaining), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? undefined, source: 'endpoint-quota' });
+      creditsDb?.insertSnapshot({ timestamp: new Date().toISOString(), plan: effectiveCopilotPlan().plan, quotaType: 'premium', used: Math.max(0, quota.premium.entitlement - quota.premium.remaining), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? undefined, source: 'endpoint-quota' });
       creditsDb?.compact(new Date(), cfg().get<number>('keepDailyMonths', 0), cfg().get<number>('rawSnapshotDays', 7));
     }
   } catch (e) {
@@ -467,11 +484,11 @@ function openCalendar(context: vscode.ExtensionContext): void {
 function currentPacing(context: vscode.ExtensionContext) {
   const premium = lastQuota?.premium;
   if (!premium) return null;
-  const { entitlement, label, sourceLabel } = planEntitlement(premium.entitlement);
+  const { entitlement, label, displayLabel, sourceLabel } = planEntitlement(premium.entitlement);
   const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
   const usedToday = usedOnDay(snaps, todayKey()) ?? undefined;
   const pacing = pacingFor(context, entitlement, premium.remaining, usedToday);
-  return { pacing, entitlement, label, sourceLabel, remaining: premium.remaining, snaps };
+  return { pacing, entitlement, label, displayLabel, sourceLabel, remaining: premium.remaining, snaps };
 }
 
 function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void {
@@ -480,7 +497,7 @@ function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void 
   const ollama = ollamaPacing(context);
   const isOllama = providerForMode(current.provider) === 'ollama';
   const pacing = isOllama ? ollama?.pacing : copilot?.pacing;
-  const planLabel = isOllama ? ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')) : planDisplayNameForStatus(cfg().get<string>('plan', 'pro'));
+  const planLabel = isOllama ? ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')) : effectiveCopilotPlanDisplay();
   const ind = pacing ? usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
   const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
   currentProviderStatusBar.text = current.provider === 'unknown'
@@ -489,7 +506,7 @@ function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void 
       circle, providerLabel: providerLabel(current.provider), planLabel, model: current.model,
       percentUsed: pacing?.monthPercent ?? null, trendPercent: pacing?.projectedPercent ?? null,
       exhaustionShort: cfg().get<boolean>('showExhaustionInStatusBar', true) && pacing ? formatExhaustionShort(pacing) : null,
-      current: true,
+      current: true, selectorOnly: true,
     });
   currentProviderStatusBar.tooltip = `Provider chat corrente: ${providerLabel(current.provider)}${current.model ? ` · modello ${current.model}` : ''}. Fonte: ${note}; ${sourceLabel(current.source)}. Click: dropdown QuickPick Copilot/Ollama Pro/Ollama locale/Automatico chat corrente, associazione per chat. VS Code status bar non ha dropdown nativo: QuickPick ancorato al comando. API VS Code non espone chat generica attiva o modello picker; rilevamento reale solo richiesta al participant @router60stech.`;
   currentProviderStatusBar.command = 'copilotCredits.selectCurrentChatProvider';
@@ -497,7 +514,7 @@ function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void 
 }
 
 function planDisplayNameForStatus(plan: string): string {
-  const map: Record<string, string> = { free: 'Free', pro: 'Pro', proPlus: 'Pro+', max: 'Max', business: 'Business', enterprise: 'Enterprise', legacyPro: 'Pro legacy', legacyProPlus: 'Pro+ legacy' };
+  const map: Record<string, string> = { auto: 'Auto', free: 'Free', pro: 'Pro', proPlus: 'Pro+', max: 'Max', business: 'Business', enterprise: 'Enterprise', legacyPro: 'Pro legacy', legacyProPlus: 'Pro+ legacy' };
   return map[plan] ?? plan;
 }
 
@@ -538,14 +555,14 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
   const ind = pacing ? usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
   const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
   completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(),
-    circle, provider, planLabel: planDisplayNameForStatus(cfg().get<string>('plan', 'pro')),
+    circle, provider, planLabel: effectiveCopilotPlanDisplay(),
     percentUsed: pacing?.monthPercent ?? null, remaining: snap && pacing ? snap.remaining : null,
     trendPercent: pacing?.projectedPercent ?? null,
     exhaustionShort: showExh && pacing ? formatExhaustionShort(pacing) : null,
     unlimited: Boolean(snap?.unlimited || (snap && snap.entitlement <= 0)),
   });
   completionsStatusBar.tooltip = pacing && snap
-    ? `Autocompletamento Copilot ${planDisplayNameForStatus(cfg().get<string>('plan', 'pro'))}: ${pacing.monthPercent.toFixed(1)}%, ${snap.remaining.toFixed(0)} rimasti, trend ${pacing.projectedPercent.toFixed(1)}%.${formatExhaustion(pacing, 'completions') ? ' ' + formatExhaustion(pacing, 'completions') + '.' : ''} Provider completions separato da AI chat, globale/workspace. Click: dropdown completions.`
+    ? `Autocompletamento Copilot ${effectiveCopilotPlanDisplay()}: ${pacing.monthPercent.toFixed(1)}%, ${snap.remaining.toFixed(0)} rimasti, trend ${pacing.projectedPercent.toFixed(1)}%.${formatExhaustion(pacing, 'completions') ? ' ' + formatExhaustion(pacing, 'completions') + '.' : ''} Provider completions separato da AI chat, globale/workspace. Click: dropdown completions.`
     : 'Autocompletamento Copilot: illimitato o snapshot assente n/d dichiarato. Provider separato da AI chat. Click: dropdown completions.';
   completionsStatusBar.show();
 }
@@ -638,7 +655,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     completions: compSnap && compPacing ? { percentUsed: compPacing.monthPercent, remaining: compSnap.remaining, trendPercent: compPacing.projectedPercent, exhaustionShort: showExh ? formatExhaustionShort(compPacing) : null } : null,
   });
   if (providerForMode(current.provider) === 'copilot') statusBar.text = `▶ ${statusBar.text}`;
-  else if (display === 'evidenzia-altro-compatto' && providerForMode(current.provider) === 'ollama') statusBar.text = `${circle} 🤖 Copilot ${pacing.monthPercent.toFixed(0)}%${showExh && formatExhaustionShort(pacing) ? ` · 📈 ${formatExhaustionShort(pacing)}` : ''}`;
+  else if (display === 'evidenzia-altro-compatto' && providerForMode(current.provider) === 'ollama') statusBar.text = `${circle} 🤖 Copilot ${cur.displayLabel} ${pacing.monthPercent.toFixed(0)}% · trend ${pacing.projectedPercent.toFixed(0)}%${showExh && formatExhaustionShort(pacing) ? ` · 📈 ${formatExhaustionShort(pacing)}` : ''}`;
   statusBar.color = indicator.color === 'red' ? '#e5534b' : indicator.color === 'orange' ? '#f0883e' : '#3fb950';
   // Free: due icone separate modelli/chat e completions, colori 85/95 indipendenti.
   const isFree = cur.label === 'free';
@@ -663,12 +680,12 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     });
     statusBar.text = free.model;
     statusBar.tooltip = chatPacing
-      ? `Modelli/chat Free: ${chatPacing.monthPercent.toFixed(1)}% mese, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}.`
-      : 'Modelli/chat Free: quota modelli non dichiarata o snapshot chat assente, percentuale n/d, nessuna percentuale inventata.';
+      ? `Modelli/chat Copilot Free: ${chatPacing.monthPercent.toFixed(1)}% mese, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}.`
+      : 'Modelli/chat Copilot Free: quota modelli non dichiarata o snapshot chat assente, percentuale n/d, nessuna percentuale inventata.';
     completionsStatusBar.text = free.completions;
     completionsStatusBar.tooltip = compPacing && compSnap
-      ? `Autocompletamento Free: ${compPacing.monthPercent.toFixed(1)}% mese, ${compSnap.remaining.toFixed(0)} rimasti su ${compSnap.entitlement.toFixed(0)}, trend ${compPacing.projectedPercent.toFixed(1)}%, cerchio indipendente soglie 85/95.${formatExhaustion(compPacing, 'completions') ? ' ' + formatExhaustion(compPacing, 'completions') + '.' : ''}`
-      : 'Autocompletamento Free: snapshot completions assente, n/d dichiarato.';
+      ? `Autocompletamento Copilot Free: ${compPacing.monthPercent.toFixed(1)}% mese, ${compSnap.remaining.toFixed(0)} rimasti su ${compSnap.entitlement.toFixed(0)}, trend ${compPacing.projectedPercent.toFixed(1)}%, cerchio indipendente soglie 85/95.${formatExhaustion(compPacing, 'completions') ? ' ' + formatExhaustion(compPacing, 'completions') + '.' : ''}`
+      : 'Autocompletamento Copilot Free: snapshot completions assente, n/d dichiarato.';
     completionsStatusBar.show();
   } else if (cfg().get<boolean>('showCompletionsStatusBar', false)) {
     completionsStatusBar.text = compSnap?.unlimited || (compSnap && compSnap.entitlement <= 0) ? '⌨ completions ∞' : '⌨ completions n/d';
@@ -680,7 +697,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
   if (isFree) { statusBar.tooltip += ' Click: finestra dedicata Modelli e task.'; completionsStatusBar.tooltip += ' Click: sezione autocompletamento dedicata.'; }
   const comp = lastQuota?.completions;
   const compText = !comp ? 'completions: snapshot assente' : comp.unlimited || comp.entitlement <= 0 ? 'completions: illimitato' : `completions: ${(comp.entitlement - comp.remaining).toFixed(0)}/${comp.entitlement.toFixed(0)}`;
-  if (!isFree) statusBar.tooltip = `Piano ${cur.label} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}. ${formatResetRemaining(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: finestra dedicata Modelli e task; menu/settings dalla navigazione o Palette comandi.`;
+  if (!isFree) statusBar.tooltip = `Piano Copilot ${cur.displayLabel} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}. ${formatResetRemaining(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: finestra dedicata Modelli e task; menu/settings dalla navigazione o Palette comandi.`;
   statusBar.show();
 
   if (indicator.color !== 'green' && alertedLevel !== indicator.color) {
@@ -733,7 +750,7 @@ function openDashboard(context: vscode.ExtensionContext, view: DashboardView = '
   if (!cur) {
     panel.webview.html = renderDashboard({
       view, taskCategories: classifyOptions(context).categories,
-      planLabel: cfg().get('plan', 'pro'), entitlement: 0, remaining: 0,
+      planLabel: effectiveCopilotPlanDisplay(), entitlement: 0, remaining: 0,
       pacing: computePacing({ entitlement: 0, remaining: 0, now: new Date(), timeZone: cfg().get<string>('timeZone', ''), language: uiLanguage() }), language: uiLanguage(), timeZone: uiTimeZone(),
       resetDate: null, fetchedAt: new Date().toISOString(), stale: true,
       error: lastError ?? 'Quota non letta: esegui «Copilot Credits: aggiorna».',
@@ -743,7 +760,7 @@ function openDashboard(context: vscode.ExtensionContext, view: DashboardView = '
   }
   panel.webview.html = renderDashboard({
     view, taskCategories: classifyOptions(context).categories,
-    planLabel: `${cur.label} · limiti: ${cur.sourceLabel}`,
+    planLabel: `${cur.displayLabel} · limiti: ${cur.sourceLabel}`,
     entitlement: cur.entitlement,
     remaining: cur.remaining,
     pacing: cur.pacing,
@@ -898,11 +915,25 @@ async function importCsv(context: vscode.ExtensionContext): Promise<void> {
 }
 
 async function setPlan(): Promise<void> {
-  const plans = ['free', 'pro', 'proPlus', 'max', 'business', 'enterprise', 'legacyPro', 'legacyProPlus'];
+  const configured = cfg().get<string>('plan', 'auto');
+  const effective = effectiveCopilotPlan();
+  const plans = [
+    { label: `${configured === 'auto' ? '✓ ' : ''}Auto — rileva da account GitHub (consigliato)`, id: 'auto', description: `effettivo ora: Copilot ${planDisplayNameForStatus(effective.plan)} (${effective.sourceLabel})` },
+    { label: `${configured === 'free' ? '✓ ' : ''}Free (manuale)`, id: 'free' },
+    { label: `${configured === 'pro' ? '✓ ' : ''}Pro (manuale)`, id: 'pro' },
+    { label: `${configured === 'proPlus' ? '✓ ' : ''}Pro+ (manuale)`, id: 'proPlus' },
+    { label: `${configured === 'max' ? '✓ ' : ''}Max (manuale)`, id: 'max' },
+    { label: `${configured === 'business' ? '✓ ' : ''}Business (manuale)`, id: 'business' },
+    { label: `${configured === 'enterprise' ? '✓ ' : ''}Enterprise (manuale)`, id: 'enterprise' },
+    { label: `${configured === 'legacyPro' ? '✓ ' : ''}Pro legacy (manuale)`, id: 'legacyPro' },
+    { label: `${configured === 'legacyProPlus' ? '✓ ' : ''}Pro+ legacy (manuale)`, id: 'legacyProPlus' },
+  ];
   const picked = await vscode.window.showQuickPick(plans, { title: 'Piano GitHub Copilot' });
   if (!picked) return;
-  await cfg().update('plan', picked, vscode.ConfigurationTarget.Global);
-  vscode.window.showInformationMessage(`Copilot Credits: piano impostato su ${picked}. L'entitlement dell'endpoint quota ha comunque precedenza.`);
+  await cfg().update('plan', picked.id, vscode.ConfigurationTarget.Global);
+  vscode.window.showInformationMessage(picked.id === 'auto'
+    ? `Copilot Credits: piano Auto, rilevato Copilot ${effectiveCopilotPlanDisplay()} da account/quota.`
+    : `Copilot Credits: piano manuale ${planDisplayNameForStatus(picked.id)} rispettato. L'entitlement dell'endpoint quota ha comunque precedenza sui limiti.`);
 }
 
 
@@ -1219,7 +1250,7 @@ async function selectCompletionsProviderCommand(context: vscode.ExtensionContext
   type Item = vscode.QuickPickItem & { id: CompletionsProvider | 'scope-global' | 'scope-workspace' | 'detail' };
   const check = (provider: CompletionsProvider) => current === provider ? '✓ ' : '';
   const picked = await vscode.window.showQuickPick<Item>([
-    { label: `${check('copilot')}⌨ Copilot ${planDisplayNameForStatus(cfg().get<string>('plan', 'pro'))}`, id: 'copilot', description: 'completions Copilot, separato da AI chat' },
+    { label: `${check('copilot')}⌨ Copilot ${effectiveCopilotPlanDisplay()}`, id: 'copilot', description: 'completions Copilot, separato da AI chat' },
     { label: `${check('ollama-cloud')}⌨ Ollama cloud ${ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro'))}`, id: 'ollama-cloud', description: 'budget crediti Ollama, API non separa completions' },
     { label: `${check('ollama-local')}⌨ Ollama locale ∞`, id: 'ollama-local', description: 'illimitato, statistiche dichiarate' },
     { label: `${check('none')}⌨ Nessuno`, id: 'none' },

@@ -1,3 +1,4 @@
+import { UiLanguage, t } from './i18n';
 // Autocompletamento separato da AI chat: provider puo differire.
 // Esempi: chat Ollama Pro + completions Copilot Free; chat Copilot Pro +
 // completions Ollama locale illimitato. Associazione chat solo per AI chat;
@@ -15,18 +16,19 @@ export interface CompletionsIndicatorInput {
   exhaustionShort?: string | null;
   unlimited?: boolean;
   compact?: boolean;
+  language?: UiLanguage;
 }
 
-export function completionsProviderLabel(provider: CompletionsProvider): string {
+export function completionsProviderLabel(provider: CompletionsProvider, lang: UiLanguage = 'it'): string {
   return provider === 'copilot' ? 'Copilot'
     : provider === 'ollama-cloud' ? 'Ollama cloud'
-    : provider === 'ollama-local' ? 'Ollama locale'
-    : 'Nessuno';
+    : provider === 'ollama-local' ? `Ollama ${t(lang, 'local')}`
+    : lang === 'en' ? 'None' : 'Nessuno';
 }
 
 export function formatCompletionsIndicator(input: CompletionsIndicatorInput): string {
-  if (input.provider === 'none') return '⌨ completions: nessuno';
-  const provider = completionsProviderLabel(input.provider);
+  if (input.provider === 'none') return `⌨ completions: ${input.language === 'en' ? 'none' : 'nessuno'}`;
+  const provider = completionsProviderLabel(input.provider, input.language ?? 'it');
   if (input.unlimited || input.provider === 'ollama-local') {
     return input.compact
       ? `⌨ ${provider} ∞`
@@ -38,8 +40,8 @@ export function formatCompletionsIndicator(input: CompletionsIndicatorInput): st
   const exh = input.exhaustionShort && /^\d{2}\/\d{2}$/.test(input.exhaustionShort)
     ? ` · 📈 ${input.exhaustionShort}`
     : input.exhaustionShort ? ` · ${input.exhaustionShort}` : '';
-  if (input.compact) return `${input.circle} ⌨ ${provider} ${input.percentUsed.toFixed(0)}%${exh}`;
-  const remaining = input.remaining === null ? '' : ` · ${input.remaining.toFixed(0)} rimasti`;
+  if (input.compact) return `${input.circle} ⌨ ${provider} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}`;
+  const remaining = input.remaining === null ? '' : ` · ${input.remaining.toFixed(0)} ${t(input.language ?? 'it', 'remaining')}`;
   const trend = input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`;
   return `${input.circle} ⌨ ${provider} ${input.planLabel} · completions ${input.percentUsed.toFixed(0)}%${remaining}${trend}${exh}`;
 }
@@ -54,13 +56,18 @@ export function formatChatIndicator(input: {
   exhaustionShort?: string | null;
   compact?: boolean;
   current?: boolean;
+  selectorOnly?: boolean;
+  language?: UiLanguage;
 }): string {
   const prefix = input.current ? '▶ ' : '';
   const exh = input.exhaustionShort && /^\d{2}\/\d{2}$/.test(input.exhaustionShort) ? ` · 📈 ${input.exhaustionShort}` : '';
+  // Selettore chat corrente: solo provider+piano, senza duplicare %/trend
+  // gia' mostrati dall'indicatore AI principale cliccabile Modelli/task.
+  if (input.selectorOnly) return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel}`;
   if (input.percentUsed === null) {
     return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel}${input.model ? ` · ${input.model}` : ''} · n/d`;
   }
-  if (input.compact) return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.percentUsed.toFixed(0)}%${exh}`;
+  if (input.compact) return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}`;
   const trend = input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`;
   return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${trend}${exh}`;
 }
