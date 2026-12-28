@@ -1,3 +1,4 @@
+import { UiLanguage, t } from './i18n';
 // Calendario settings: marcature giorno e ridistribuzione crediti.
 // Tipi non lavorativi esclusi dai giorni lavorativi del periodo effettivo:
 // budget giorno, media trend, esaurimento e guardrail si ricalcolano subito.
@@ -166,6 +167,10 @@ function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 }
 
+export type CalendarView='planning'|'credits'|'both';
+export interface DayCreditUsage{date:string;credits:number|null;completions?:number|null;budget?:number|null;completionsBudget?:number|null;source?:string;estimated?:boolean;providerDetails?:string;taskDetails?:string}
+export function usagePercent(credits:number|null|undefined,budget:number|null|undefined):number|null{return credits==null||!budget||budget<=0?null:credits/budget*100}
+export function usageColor(percent:number|null,orangeAbove=85,redAbove=95):string{return percent===null?'#6e7681':percent>redAbove?'#f85149':percent>orangeAbove?'#d29922':'#3fb950'}
 export interface CalendarSummary {
   periodWorkdays: number;
   dailyBudgetBase: number;
@@ -177,7 +182,7 @@ export interface CalendarSummary {
 /** Pannello calendario cliccabile, accessibile da tastiera (button nativi). */
 export function renderCalendarHtml(opts: {
   year: number; month0: number; marks: DayMarks; workdays: number[]; permessoHours?: PermessoHours; workdayHours?: number; daySchedules?: DaySchedules;
-  summary: CalendarSummary | null; nonce: string; isNextMonth: boolean; history?: MarkChange[]; canUndo?: boolean;
+  summary: CalendarSummary | null; nonce: string; isNextMonth: boolean; history?: MarkChange[]; canUndo?: boolean; language?: UiLanguage; timeZoneLabel?: string; view?: CalendarView; usage?: Record<string,DayCreditUsage>; orangeAbove?: number; redAbove?: number;
 }): string {
   const { year, month0, marks, workdays } = opts;
   const permessoHours = opts.permessoHours ?? {};
@@ -194,13 +199,20 @@ export function renderCalendarHtml(opts: {
     const k = key(date);
     const iso = date.getDay() === 0 ? 7 : date.getDay();
     const type: DayType = marks[k] ?? (workdays.includes(iso) ? 'lavorativo' : 'non-lavorativo');
-    const label = `${d} ${MONTHS_IT[month0]} ${year}: ${dayTypeLabel(type, permessoHours[k], workdayHours)}, ${dayScheduleLabel(daySchedules[k])}${holidays[k] ? ` (${holidays[k]})` : ''}. Attiva per applicare il tipo selezionato.`;
-    cells.push(`<button type="button" class="day" data-date="${k}" aria-label="${esc(label)}" title="${esc(label)}" style="border-color:${COLORS[type]};background:${COLORS[type]}33"><strong>${d}</strong><small>${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}${daySchedules[k] ? `<br>${esc(daySchedules[k].start)}-${esc(daySchedules[k].end)}` : ''}</small></button>`);
+    const lang0=opts.language??'it'; const view0=opts.view??'planning'; const u=opts.usage?.[k]; const pct=usagePercent(u?.credits,u?.budget); const cpct=usagePercent(u?.completions,u?.completionsBudget);
+    const creditText=!u||u.credits===null?`— ${t(lang0,'absent')}`:`${u.credits.toFixed(1).replace('.',lang0==='it'?',':'.')} ${t(lang0,'credits')}${pct===null?'':` · ${pct.toFixed(0)}%`}`;
+    const compText=u?.completions==null?'':`<br>⌨ ${u.completions.toFixed(0)} ${t(lang0,'completions')}${cpct===null?'':` · ${cpct.toFixed(0)}%`}`;
+    const detail=u?` ${t(lang0,'creditsConsumed')}: ${u.credits===null?t(lang0,'absent'):u.credits.toFixed(1)}${pct===null?'':`, ${t(lang0,'dailyBudgetUse')} ${pct.toFixed(1)}%`}${u.completions==null?'':`, ${t(lang0,'completions')} ${u.completions}`}${u.source?`, ${t(lang0,'source')} ${u.source}`:''}${u.estimated?` (${t(lang0,'estimated')})`:''}${u.providerDetails?`. ${t(lang0,'provider')}: ${u.providerDetails}`:''}${u.taskDetails?`. ${t(lang0,'task')}: ${u.taskDetails}`:''}.`:` ${t(lang0,'creditsConsumed')}: ${t(lang0,'absent')}.`;
+    const label = `${d} ${MONTHS_IT[month0]} ${year}: ${dayTypeLabel(type, permessoHours[k], workdayHours)}, ${dayScheduleLabel(daySchedules[k])}${holidays[k] ? ` (${holidays[k]})` : ''}.${detail} ${view0==='credits'?'':lang0==='en'?'Activate to apply selected type.':'Attiva per applicare il tipo selezionato.'}`;
+    const color=view0==='planning'?COLORS[type]:usageColor(pct,opts.orangeAbove??85,opts.redAbove??95);
+    const body=view0==='planning'?`${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}${daySchedules[k] ? `<br>${esc(daySchedules[k].start)}-${esc(daySchedules[k].end)}` : ''}`:view0==='credits'?`${esc(creditText)}${compText}`:`${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}<br><b>${esc(creditText)}</b>${compText}`;
+    cells.push(`<button type="button" class="day" data-date="${k}" data-current="${type}" aria-label="${esc(label)}" title="${esc(label)}" style="border-color:${color};background:${color}33"><strong>${d}</strong><small>${body}</small></button>`);
   }
   const toolbar = DAY_TYPES.map((t) =>
     `<button type="button" class="paint" data-type="${t}" aria-pressed="${t === 'ferie'}" style="border-color:${COLORS[t]}">${DAY_TYPE_LABELS[t]}</button>`).join('');
   const s = opts.summary;
-  return `<!DOCTYPE html><html lang="it"><head><meta charset="utf-8">
+  const lang = opts.language ?? 'it';
+  const html = `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${opts.nonce}';">
 <style>body{font-family:var(--vscode-font-family,system-ui,sans-serif);color:var(--vscode-foreground,#e6edf3);background:var(--vscode-editor-background,#0d1117);padding:20px;max-width:880px;margin:0 auto}
 h1{font-size:20px;text-transform:capitalize}input{color:inherit;background:rgba(128,128,128,.12);border:1px solid rgba(128,128,128,.5);border-radius:7px;padding:7px;width:76px}.muted{opacity:.78;font-size:13.5px;line-height:1.5}
@@ -209,9 +221,11 @@ button:focus-visible{outline:3px solid #4da3ff;outline-offset:2px}.paint[aria-pr
 .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:7px}.dow{text-align:center;font-size:12px;opacity:.75;text-transform:uppercase}
 .day{min-height:76px;display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left}.day strong{font-size:19px}.day small{font-size:11.5px;line-height:1.25}
 .summary{border:1px solid rgba(128,128,128,.35);border-radius:10px;padding:13px 15px;margin:16px 0;font-size:14px;line-height:1.55}
-.nav{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}</style></head><body>
-<h1>Calendario ${MONTHS_IT[month0]} ${year}</h1>
-<p class="muted">Seleziona un tipo, poi clicca i giorni (o Tab + Invio/Spazio). Festività, ferie e non lavorativi peso 0, lavorativo peso 1. Permesso: indica le ore, peso = 1 - ore/ore giornata standard (es. 4 ore su 8 = 0,5, mezza giornata lavorabile); vecchie marcature permesso senza ore = giornata intera dichiarata. Giorni lavorativi pesati decimali ridistribuiscono subito budget giorno, media trend, data esaurimento e guardrail. Salvataggio in settings e SQLite.</p>
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin:10px 0}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px}select{color:inherit;background:rgba(128,128,128,.12);border:1px solid rgba(128,128,128,.5);border-radius:7px;padding:7px}.nav{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}</style></head><body>
+<h1>${lang === 'en' ? 'Calendar' : 'Calendario'} ${MONTHS_IT[month0]} ${year}</h1>${opts.timeZoneLabel ? `<p class="muted">${t(lang, 'timezone')}: ${esc(opts.timeZoneLabel)} · ${lang === 'en' ? 'calendar days are local days in this timezone' : 'i giorni del calendario sono giorni locali in questo timezone'}</p>` : ''}
+<div class="toolbar"><label>${t(lang,'calendarView')} <select id="calendarView" aria-label="${t(lang,'calendarView')}"><option value="planning" ${(opts.view??'planning')==='planning'?'selected':''}>${t(lang,'planning')}</option><option value="credits" ${opts.view==='credits'?'selected':''}>${t(lang,'creditsConsumed')}</option><option value="both" ${opts.view==='both'?'selected':''}>${t(lang,'both')}</option></select></label></div>
+<div class="legend" aria-label="Legenda">${DAY_TYPES.map((x)=>`<span><i style="background:${COLORS[x]}"></i>${lang==='en'?t(lang,x==='lavorativo'?'workday':x==='festivita'?'holiday':x==='ferie'?'vacation':x==='permesso'?'leave':'nonWorkday'):DAY_TYPE_LABELS[x]}</span>`).join('')}<span><i style="background:#3fb950"></i>≤${opts.orangeAbove??85}%</span><span><i style="background:#d29922"></i>&gt;${opts.orangeAbove??85}%</span><span><i style="background:#f85149"></i>&gt;${opts.redAbove??95}%</span><span><i style="background:#6e7681"></i>${t(lang,'absent')}</span></div>
+<p class="muted">Seleziona un tipo, poi clicca i giorni (o Tab + Invio/Spazio). Clicca di nuovo un giorno già marcato con lo stesso tipo per tornare a Giorno lavorativo; oppure seleziona Giorno lavorativo e clicca il giorno. Festività, ferie e non lavorativi peso 0, lavorativo peso 1. Permesso: indica le ore, peso = 1 - ore/ore giornata standard (qualsiasi ora: 1h lascia 7h, 2h lascia 6h, 4h lascia 4h su giornata da 8h); vecchie marcature permesso senza ore = giornata intera dichiarata. Giorni lavorativi pesati decimali ridistribuiscono subito budget giorno, media trend, data esaurimento e guardrail. Salvataggio in settings e SQLite.</p>
 <div class="toolbar"><label>Ore permesso <input id="permessoHours" type="number" min="0" max="${workdayHours}" step="0.5" value="4" aria-label="Ore di permesso da applicare"></label>
 <label>Ore giornata standard <input id="workdayHours" type="number" min="0.5" max="24" step="0.5" value="${workdayHours}" aria-label="Ore giornata standard"></label>
 <button type="button" id="saveWorkdayHours">Salva ore giornata</button><span id="hoursError" role="alert"></span></div>
@@ -241,21 +255,22 @@ ${opts.history?.length ? '<h2>Storico marcature</h2><ul>' + opts.history.slice(0
 <p class="muted">Modificabile in qualsiasi momento, anche giorni passati e futuri del mese corrente: ricalcolo immediato, undo e reset mese disponibili. Mese successivo: precompilazione solo su conferma, weekend dai giorni lavorativi configurati e festività nazionali italiane note (date fisse e Lunedì dell'Angelo); ferie e permessi li marchi tu.</p>
 <script nonce="${opts.nonce}">
 const vscode = acquireVsCodeApi();
-let paint = 'ferie';
+let paint = 'ferie'; const viewMode=document.getElementById('calendarView').value; document.getElementById('calendarView').addEventListener('change',(e)=>vscode.postMessage({type:'calendarView',view:e.target.value}));
 document.querySelectorAll('.paint').forEach((b) => b.addEventListener('click', () => {
   paint = b.dataset.type;
   document.querySelectorAll('.paint').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
 }));
-document.querySelectorAll('.day').forEach((b) => b.addEventListener('click', () => {
+document.querySelectorAll('.day').forEach((b) => b.addEventListener('click', () => { if(viewMode==='credits') return;
   const standard = Number(document.getElementById('workdayHours').value);
   const hours = Number(document.getElementById('permessoHours').value);
   const error = document.getElementById('hoursError');
-  if (paint === 'permesso' && (!Number.isFinite(hours) || !Number.isFinite(standard) || standard <= 0 || hours < 0 || hours > standard)) {
+  const nextType = b.dataset.current === paint && paint !== 'lavorativo' ? 'lavorativo' : paint;
+  if (nextType === 'permesso' && (!Number.isFinite(hours) || !Number.isFinite(standard) || standard <= 0 || hours < 0 || hours > standard)) {
     error.textContent = 'Ore permesso invalide: inserisci un valore da 0 alle ore giornata standard.';
     return;
   }
   error.textContent = '';
-  vscode.postMessage({ type: 'mark', date: b.dataset.date, dayType: paint, permessoHours: paint === 'permesso' ? hours : null, workdayHours: standard });
+  vscode.postMessage({ type: 'mark', date: b.dataset.date, dayType: nextType, permessoHours: nextType === 'permesso' ? hours : null, workdayHours: standard });
 }));
 document.getElementById('saveWorkdayHours').addEventListener('click', () => {
   const standard = Number(document.getElementById('workdayHours').value);
@@ -280,6 +295,8 @@ document.getElementById('resetSchedule').addEventListener('click', () => {
 const suggest = document.getElementById('suggest');
 if (suggest) suggest.addEventListener('click', () => vscode.postMessage({ type: 'applySuggestions' }));
 </script></body></html>`;
+  if (lang !== 'en') return html;
+  return html.split('Giorno lavorativo').join('Workday').split('Festività').join('Holiday').split('Ferie').join('Vacation').split('Permesso').join('Leave').split('Non lavorativo').join('Non-workday').split('Ore permesso').join('Leave hours').split('Ore giornata standard').join('Standard workday hours').split('Salva ore giornata').join('Save workday hours').split('Orario singolo giorno').join('Single-day schedule').split('Mese corrente').join('Current month').split('Mese successivo').join('Next month').split('Annulla ultima modifica').join('Undo last change').split('Azzera marcature del mese').join('Clear month marks').split('Storico marcature').join('Mark history');
 }
 
 export interface MarkChange { date: string; before: DayType | null; after: DayType | null; beforeHours?: number | null; afterHours?: number | null; beforeSchedule?: DaySchedule | null; afterSchedule?: DaySchedule | null; at: string; }
