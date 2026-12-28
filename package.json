@@ -118,6 +118,18 @@
       {
         "command": "copilotCredits.resetChatProviderAssociations",
         "title": "Copilot Credits: reset associazioni provider chat"
+      },
+      {
+        "command": "copilotCredits.syncOfficialUsage",
+        "title": "Copilot Credits: sincronizza dati ufficiali GitHub AI usage"
+      },
+      {
+        "command": "copilotCredits.setGitHubPat",
+        "title": "Copilot Credits: imposta PAT GitHub (Plan read, SecretStorage)"
+      },
+      {
+        "command": "copilotCredits.clearGitHubPat",
+        "title": "Copilot Credits: rimuovi PAT GitHub"
       }
     ],
     "configuration": {
@@ -487,6 +499,27 @@
           ],
           "default": "auto",
           "description": "Lingua interfaccia: auto = lingua VS Code (inglese -> English, altrimenti Italiano), it = Italiano, en = English. Date/numeri locale coerente col timezone scelto."
+        },
+        "copilotCredits.officialSyncEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Sync automatico periodico endpoint ufficiale GitHub AI usage (sessione VS Code, poi PAT SecretStorage se presente). 403/vuoto Free dichiarati, fallback stima delta e CSV manuale."
+        },
+        "copilotCredits.officialSyncHours": {
+          "type": "number",
+          "default": 6,
+          "minimum": 1,
+          "description": "Ogni quante ore provare sync ufficiale GitHub AI usage. Manuale sempre dal comando dedicato."
+        },
+        "copilotCredits.unattributedAttributionMode": {
+          "type": "string",
+          "enum": [
+            "worked-absent",
+            "installation-date",
+            "today"
+          ],
+          "default": "worked-absent",
+          "description": "Attribuzione crediti non attribuiti: worked-absent ripartisce sui giorni lavorati senza dato pesati per ore; installation-date assegna tutto stimato al primo snapshot/installazione; today assegna tutto a oggi. Somma mese esatta, marcatura stimato."
         }
       },
       "title": "Copilot Credits Monitor"
@@ -546,7 +579,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.11",
+  "version": "0.2.12",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
