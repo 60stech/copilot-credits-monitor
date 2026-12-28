@@ -34,9 +34,9 @@ Then open the folder in VS Code and press **F5** (Extension Development Host). N
 ![Modelli e task window (sample data)](images/models-task.png)
 ![Free completions (sample data)](images/completions-free.png)
 ![Settings (sample data)](images/settings.png)
-![Work calendar: holidays, vacation, 4h leave, credits/hour budget (sample data)](images/calendar.png)
+![Work calendar: holidays, vacation, 1h/2h/4h leave, credits/hour budget (sample data)](images/calendar.png)
 
-**Work calendar & hours:** credits are paced over your real workable hours (default 09:00-18:00, break 13:00-14:00), not calendar days. Mark holidays, vacation and hourly leave (e.g. 4h leave leaves 4h) in the current-month calendar, editable any time; budget credits/hour, trend and exhaustion forecast recalculate immediately. Full beginner explanation with numeric example: [Calendario e ore lavorative](docs/Calendario-e-ore-lavorative.md).
+**Work calendar & hours:** credits are paced over your real workable hours (default 09:00-18:00, break 13:00-14:00), not calendar days. Mark holidays, vacation and hourly leave of any length (1h, 2h, 4h or decimals such as 1.5h; e.g. 2h leave leaves 6h of an 8h day) in the current-month calendar, editable any time; budget credits/hour, trend and exhaustion forecast recalculate immediately. Full beginner explanation with numeric example: [Calendario e ore lavorative](docs/Calendario-e-ore-lavorative.md).
 
 ## What it shows
 

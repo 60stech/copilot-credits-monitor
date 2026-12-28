@@ -34,9 +34,9 @@ Poi apri la cartella in VS Code e premi **F5** (Extension Development Host). Nod
 ![Finestra Modelli e task (dati di esempio)](images/models-task.png)
 ![Autocompletamento Free (dati di esempio)](images/completions-free.png)
 ![Settings (dati di esempio)](images/settings.png)
-![Calendario lavorativo: festività, ferie, permesso 4h, budget crediti/ora (dati di esempio)](images/calendar.png)
+![Calendario lavorativo: festività, ferie, permessi 1h/2h/4h, budget crediti/ora (dati di esempio)](images/calendar.png)
 
-**Calendario e ore lavorative:** i crediti si distribuiscono sulle ore lavorabili reali (default 09:00-18:00, pausa 13:00-14:00), non sui giorni di calendario. Marca festività, ferie e permessi a ore (es. permesso 4h lascia 4h) nel calendario del mese corrente, modificabile in qualsiasi momento; budget crediti/ora, trend e previsione esaurimento si ricalcolano subito. Spiegazione completa con esempio numerico: [Calendario e ore lavorative](docs/Calendario-e-ore-lavorative.md).
+**Calendario e ore lavorative:** i crediti si distribuiscono sulle ore lavorabili reali (default 09:00-18:00, pausa 13:00-14:00), non sui giorni di calendario. Marca festività, ferie e permessi di qualsiasi durata (1h, 2h, 4h o decimali come 1,5h; es. permesso 2h lascia 6h su giornata da 8h) nel calendario del mese corrente, modificabile in qualsiasi momento; budget crediti/ora, trend e previsione esaurimento si ricalcolano subito. Spiegazione completa con esempio numerico: [Calendario e ore lavorative](docs/Calendario-e-ore-lavorative.md).
 
 ## Cosa mostra
 
@@ -87,7 +87,7 @@ Il calcolo primario è in **ore lavorative**, i giorni pesati sono vista seconda
 
 - **Orario default dichiarato, modificabile**: lavoro `09:00-18:00`, pausa `13:00-14:00`, quindi giornata **8 ore**. Non è assunto universale: cambia `workStartTime`, `workEndTime`, `lunchStartTime`, `lunchEndTime` nelle impostazioni guidate o Settings. Fine deve essere dopo inizio; pausa vuota = nessuna pausa. Ore giornata derivata da orario meno pausa, oppure override dichiarato `workdayHours`.
 - **Periodo parziale**: acquisto 10 gennaio, reset 1 febbraio. Giorni lavorativi 15, ore periodo 15 × 8 = **120 ore**. Piano Pro 1.500 crediti: budget **12,50 crediti/ora**. Mese pieno sarebbe 21 × 8 = 168 ore e 8,93 crediti/ora.
-- **Permesso a ore**: permesso 4 ore su giornata 8 = mezza giornata lavorabile, peso 0,5 e 4 ore lavorabili quel giorno. Se nel periodo parziale c'è un permesso 4h, ore periodo 120 − 4 = **116 ore**, budget 1.500 ÷ 116 = **12,93 crediti/ora**. Permesso 2h = 6 ore lavorabili, 8h = 0. Ore invalide fuori 0..giornata standard rifiutate. Vecchie marcature permesso senza ore = giornata intera dichiarata.
+- **Permesso a ore**: qualsiasi valore 0..giornata standard, intero o decimale: permesso 1h lascia 7h, 2h lascia 6h, 4h lascia 4h (mezza giornata, peso 0,5). Se nel periodo parziale c'è un permesso 4h, ore periodo 120 − 4 = **116 ore**, budget 1.500 ÷ 116 = **12,93 crediti/ora**. Permesso 2h = 6 ore lavorabili, 8h = 0. Ore invalide fuori 0..giornata standard rifiutate. Vecchie marcature permesso senza ore = giornata intera dichiarata.
 - **Calendario anytime e override giorno**: ogni giorno del mese corrente è modificabile, anche passato/futuro: festività/ferie peso 0, permesso ore, oppure orario singolo giorno inizio/fine/pausa diverso dal default ereditato. Esempio giorno 09:00-15:00 pausa 13:00-14:00 = 5 ore, meno permesso 2h = **3 ore lavorabili**. Undo, reset giorno/mese e storico marcature; ricalcolo immediato.
 - **Crediti/ora budget e media reale**: budget = crediti piano ÷ ore periodo. Media reale = crediti usati ÷ ore lavorative effettivamente trascorse. Esempio usati 930 dopo 63 ore trascorse: media **14,76 crediti/ora**, trend = 14,76 × 120 ore ≈ **1.771 crediti**.
 - **Trend orario reale**: a ogni refresh usa le ore trascorse oggi secondo orario e pausa, non giornata intera. Alle 12:00 con 09:00-18:00 pausa 13:00-14:00 sono trascorse 3 ore su 8. Grafico andamento orario da snapshot refresh e media mobile ultime ore lavorative dichiarate. Fuori orario trend fermo salvo consumo reale registrato.
