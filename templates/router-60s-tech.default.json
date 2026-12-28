@@ -1,0 +1,76 @@
+{
+  "templateVersion": 1,
+  "preset": "Bilanciato",
+  "economyModel": "Claude Haiku 4.5",
+  "premiumModel": "Claude Sonnet 4.5",
+  "rules": [
+    {
+      "category": "Planning",
+      "economyModel": "Claude Haiku 4.5",
+      "premiumModel": "Claude Sonnet 4.5",
+      "complexityThreshold": "premium se task multi-file, architettura o bug non riproducibile",
+      "taskBudgetCredits": 25,
+      "dayBudgetPercent": 15,
+      "behavior85": "oltre 85% mese/trend: solo economico salvo eccezione dichiarata",
+      "behavior95": "oltre 95%: stop premium, riassumi contesto, task brevi",
+      "behavior110": "oltre 110% budget giorno: soft-lock, sblocco esplicito fino soglia successiva"
+    },
+    {
+      "category": "Ricerche",
+      "economyModel": "Claude Haiku 4.5",
+      "premiumModel": "Claude Sonnet 4.5",
+      "complexityThreshold": "premium se task multi-file, architettura o bug non riproducibile",
+      "taskBudgetCredits": 25,
+      "dayBudgetPercent": 15,
+      "behavior85": "oltre 85% mese/trend: solo economico salvo eccezione dichiarata",
+      "behavior95": "oltre 95%: stop premium, riassumi contesto, task brevi",
+      "behavior110": "oltre 110% budget giorno: soft-lock, sblocco esplicito fino soglia successiva"
+    },
+    {
+      "category": "Programmazione",
+      "economyModel": "Claude Haiku 4.5",
+      "premiumModel": "Claude Sonnet 4.5",
+      "complexityThreshold": "premium se task multi-file, architettura o bug non riproducibile",
+      "taskBudgetCredits": 60,
+      "dayBudgetPercent": 40,
+      "behavior85": "oltre 85% mese/trend: solo economico salvo eccezione dichiarata",
+      "behavior95": "oltre 95%: stop premium, riassumi contesto, task brevi",
+      "behavior110": "oltre 110% budget giorno: soft-lock, sblocco esplicito fino soglia successiva"
+    },
+    {
+      "category": "Debug",
+      "economyModel": "Claude Haiku 4.5",
+      "premiumModel": "Claude Sonnet 4.5",
+      "complexityThreshold": "premium se task multi-file, architettura o bug non riproducibile",
+      "taskBudgetCredits": 70,
+      "dayBudgetPercent": 35,
+      "behavior85": "oltre 85% mese/trend: solo economico salvo eccezione dichiarata",
+      "behavior95": "oltre 95%: stop premium, riassumi contesto, task brevi",
+      "behavior110": "oltre 110% budget giorno: soft-lock, sblocco esplicito fino soglia successiva"
+    },
+    {
+      "category": "Progettazione",
+      "economyModel": "Claude Haiku 4.5",
+      "premiumModel": "Claude Sonnet 4.5",
+      "complexityThreshold": "premium se task multi-file, architettura o bug non riproducibile",
+      "taskBudgetCredits": 60,
+      "dayBudgetPercent": 30,
+      "behavior85": "oltre 85% mese/trend: solo economico salvo eccezione dichiarata",
+      "behavior95": "oltre 95%: stop premium, riassumi contesto, task brevi",
+      "behavior110": "oltre 110% budget giorno: soft-lock, sblocco esplicito fino soglia successiva"
+    }
+  ],
+  "files": [
+    {
+      "relativePath": ".github/agents/router-60s-tech.agent.md",
+      "managedContent": "## Piano di router 60s Tech (Bilanciato)\n\nClassifica ogni richiesta in una categoria: Planning, Ricerche, Programmazione, Debug, Progettazione.\nDichiara categoria e modello consigliato in una riga se il budget e' stretto.\n\n- **Planning**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Ricerche**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Programmazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 40% budget giorno.\n- **Debug**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 70 crediti stimati; max 35% budget giorno.\n- **Progettazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 30% budget giorno.\n\nEscalation premium solo per complessita' dichiarata o errore del tentativo economico, mai di default.\nOltre 85% mese/trend: solo economico salvo eccezione dichiarata.\nOltre 95%: stop premium, contesto minimo, risposte brevi, chiedi conferma prima di task lunghi.\nOltre 110% budget giorno: fermati e chiedi conferma esplicita (soft-lock plugin), poi continua solo fino soglia successiva.\nBudget stretto: risposte brevi, niente rilettura file noti, cita file/righe, riassumi contesto invece di incollarlo.\nLimite tecnico: la selezione del profilo Router 60s Tech e' dell'utente in VS Code; il cambio modello interno avviene solo se Copilot supporta davvero model/handoff nell'agente selezionato.",
+      "content": "---\nname: Router 60s Tech\ndescription: Piano di router 60s Tech - modello economico per task, premium solo escalation, tetti crediti\nmodel: Claude Haiku 4.5\ntools: ['read', 'search', 'edit', 'execute']\n---\n\nSei **Router 60s Tech**, il profilo di instradamento modelli selezionabile in VS Code Copilot.\nModello economico preselezionato: Claude Haiku 4.5. Escalation premium manuale: Claude Sonnet 4.5.\n\n<!-- copilot-credits-router:start -->\n## Piano di router 60s Tech (Bilanciato)\n\nClassifica ogni richiesta in una categoria: Planning, Ricerche, Programmazione, Debug, Progettazione.\nDichiara categoria e modello consigliato in una riga se il budget e' stretto.\n\n- **Planning**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Ricerche**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Programmazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 40% budget giorno.\n- **Debug**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 70 crediti stimati; max 35% budget giorno.\n- **Progettazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 30% budget giorno.\n\nEscalation premium solo per complessita' dichiarata o errore del tentativo economico, mai di default.\nOltre 85% mese/trend: solo economico salvo eccezione dichiarata.\nOltre 95%: stop premium, contesto minimo, risposte brevi, chiedi conferma prima di task lunghi.\nOltre 110% budget giorno: fermati e chiedi conferma esplicita (soft-lock plugin), poi continua solo fino soglia successiva.\nBudget stretto: risposte brevi, niente rilettura file noti, cita file/righe, riassumi contesto invece di incollarlo.\nLimite tecnico: la selezione del profilo Router 60s Tech e' dell'utente in VS Code; il cambio modello interno avviene solo se Copilot supporta davvero model/handoff nell'agente selezionato.\n<!-- copilot-credits-router:end -->\n"
+    },
+    {
+      "relativePath": ".github/instructions/copilot-credits-router.instructions.md",
+      "managedContent": "## Piano di router 60s Tech (Bilanciato)\n\nClassifica ogni richiesta in una categoria: Planning, Ricerche, Programmazione, Debug, Progettazione.\nDichiara categoria e modello consigliato in una riga se il budget e' stretto.\n\n- **Planning**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Ricerche**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Programmazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 40% budget giorno.\n- **Debug**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 70 crediti stimati; max 35% budget giorno.\n- **Progettazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 30% budget giorno.\n\nEscalation premium solo per complessita' dichiarata o errore del tentativo economico, mai di default.\nOltre 85% mese/trend: solo economico salvo eccezione dichiarata.\nOltre 95%: stop premium, contesto minimo, risposte brevi, chiedi conferma prima di task lunghi.\nOltre 110% budget giorno: fermati e chiedi conferma esplicita (soft-lock plugin), poi continua solo fino soglia successiva.\nBudget stretto: risposte brevi, niente rilettura file noti, cita file/righe, riassumi contesto invece di incollarlo.\nLimite tecnico: la selezione del profilo Router 60s Tech e' dell'utente in VS Code; il cambio modello interno avviene solo se Copilot supporta davvero model/handoff nell'agente selezionato.",
+      "content": "---\nname: 'Piano di router 60s Tech'\ndescription: 'Budget crediti e scelta modello per categoria task'\napplyTo: '**'\n---\n\n<!-- copilot-credits-router:start -->\n## Piano di router 60s Tech (Bilanciato)\n\nClassifica ogni richiesta in una categoria: Planning, Ricerche, Programmazione, Debug, Progettazione.\nDichiara categoria e modello consigliato in una riga se il budget e' stretto.\n\n- **Planning**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Ricerche**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 25 crediti stimati; max 15% budget giorno.\n- **Programmazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 40% budget giorno.\n- **Debug**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 70 crediti stimati; max 35% budget giorno.\n- **Progettazione**: economico Claude Haiku 4.5; premium Claude Sonnet 4.5 solo se premium se task multi-file, architettura o bug non riproducibile; tetto task 60 crediti stimati; max 30% budget giorno.\n\nEscalation premium solo per complessita' dichiarata o errore del tentativo economico, mai di default.\nOltre 85% mese/trend: solo economico salvo eccezione dichiarata.\nOltre 95%: stop premium, contesto minimo, risposte brevi, chiedi conferma prima di task lunghi.\nOltre 110% budget giorno: fermati e chiedi conferma esplicita (soft-lock plugin), poi continua solo fino soglia successiva.\nBudget stretto: risposte brevi, niente rilettura file noti, cita file/righe, riassumi contesto invece di incollarlo.\nLimite tecnico: la selezione del profilo Router 60s Tech e' dell'utente in VS Code; il cambio modello interno avviene solo se Copilot supporta davvero model/handoff nell'agente selezionato.\n<!-- copilot-credits-router:end -->\n"
+    }
+  ],
+  "note": "Router 60s Tech predefinito/originale di installazione, template versionato incluso nel VSIX."
+}
