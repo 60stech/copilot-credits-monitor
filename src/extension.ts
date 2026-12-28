@@ -1,0 +1,1266 @@
+import * as vscode from 'vscode';
+import { computePacing, usageIndicator, PLAN_CREDITS, dateKey, formatExhaustion, formatExhaustionShort, formatPeriod } from './pacing';
+import { fetchQuota, QuotaResult } from './quota';
+import { Snapshot, usedOnDay, dailySeries, pruneSnapshots } from './snapshots';
+import { parseUsageCsv, breakdownFromRows, Breakdown } from './csv';
+import { renderDashboard, DashboardView } from './dashboard';
+import { PlansConfig, fetchRemotePlans, resolveLimit, planLimitChange, resolveOllamaIncludedUsd } from './plans';
+import { aggregateDays, aggregateMonths, historyToCsv, backfillDays, mergeDays, DayUsage } from './history';
+import { buildInsights } from './insights';
+import { CreditsDb } from './db';
+import { normalizeTaskCategories, DEFAULT_TASK_CATEGORIES } from './taskCategories';
+import { evaluateGuardrail, unlockGuardrail, GuardrailState } from './guardrail';
+import { buildCalibration } from './calibration';
+import { buildRouterPlan, buildDefaultRouterPlan, previewRouterDiff, applyRouterPlan, rollbackRouterPlan, RouterPresetName } from './router';
+import { ContextPresetName } from './contextOptimization';
+import * as fs from 'fs';
+import { formatStatusBar, formatFreeIndicators, formatOllamaStatusBar, StatusBarFormat } from './statusbar';
+import { fetchOllamaCloud, fetchOllamaLocalModels, ollamaBreakdown, ollamaPlanLabel, OllamaResult, ProviderMode } from './ollama';
+import { CurrentChatModel, ChatProvider, mapModelToProvider, inferCurrentProvider, formatCurrentProvider, providerLabel, sourceLabel } from './currentProvider';
+import { chatTabIdentity, resolveSessionProvider, associateSessionProvider, SessionProviderMap, providerForMode } from './sessionProvider';
+import { CompletionsProvider, formatChatIndicator, formatCompletionsIndicator, completionsProviderLabel } from './completionsProvider';
+import * as path from 'path';
+import { DayMarks, DayType, MarkChange, PermessoHours, normalizeDayMarks, normalizePermessoHours, normalizeWorkdayHours, validatePermessoHours, dayWeights, nonWorkingDates, applyMark, applyPermessoHours, undoMark, undoPermessoHours, resetMonthMarks, resetMonthPermessoHours, suggestMonthMarks, renderCalendarHtml, DaySchedules, DaySchedule, normalizeDaySchedules, validateDaySchedule, dayWorkHoursMap } from './calendar';
+import { resolveWorkSchedule } from './pacing';
+
+const SNAP_KEY = 'copilotCredits.snapshots';
+const BREAKDOWN_KEY = 'copilotCredits.breakdown';
+const LAST_QUOTA_KEY = 'copilotCredits.lastQuota';
+const REMOTE_PLANS_KEY = 'copilotCredits.remotePlans';
+const REMOTE_PLANS_META_KEY = 'copilotCredits.remotePlansMeta';
+const HISTORY_DAYS_KEY = 'copilotCredits.historyDays';
+const SESSION_CATEGORY_KEY = 'copilotCredits.sessionCategory';
+const GUARDRAIL_KEY = 'copilotCredits.guardrailState';
+const ROUTER_BACKUP_KEY = 'copilotCredits.routerBackupDir';
+const LAST_OLLAMA_KEY = 'copilotCredits.lastOllama';
+const OLLAMA_BREAKDOWN_KEY = 'copilotCredits.ollamaBreakdown';
+const OLLAMA_GUARDRAIL_KEY = 'copilotCredits.ollamaGuardrailState';
+const CURRENT_CHAT_MANUAL_KEY = 'copilotCredits.currentChatManual';
+const CURRENT_CHAT_PARTICIPANT_KEY = 'copilotCredits.currentChatParticipant';
+const CURRENT_CHAT_LAST_KEY = 'copilotCredits.currentChatLastUsed';
+const SESSION_PROVIDER_MAP_KEY = 'copilotCredits.sessionProviderMap';
+const OLLAMA_SECRET_KEY = 'copilotCredits.ollamaApiKey';
+
+let statusBar: vscode.StatusBarItem;
+let completionsStatusBar: vscode.StatusBarItem;
+let ollamaStatusBar!: vscode.StatusBarItem;
+let currentProviderStatusBar!: vscode.StatusBarItem;
+let timer: NodeJS.Timeout | undefined;
+let lastQuota: QuotaResult | null = null;
+let lastError: string | null = null;
+let lastOllama: OllamaResult | null = null;
+let ollamaGuardrailAlertedAt = 0;
+let alertedLevel = '';
+let guardrailAlertedAt = 0;
+let creditsDb: CreditsDb | null = null;
+const panels = new Map<DashboardView, vscode.WebviewPanel>();
+let dbFilePath = '';
+
+function cfg() {
+  return vscode.workspace.getConfiguration('copilotCredits');
+}
+
+function classifyOptions(context?: vscode.ExtensionContext) {
+  const manualTags = { ...cfg().get<Record<string, string>>('taskCategoryManualTags', {}) };
+  const sessionCategory = context?.globalState.get<string | null>(SESSION_CATEGORY_KEY, null);
+  if (sessionCategory) manualTags['__current_session__'] = sessionCategory;
+  return {
+    categories: normalizeTaskCategories(cfg().get<string[]>('taskCategories', [...DEFAULT_TASK_CATEGORIES])),
+    keywords: cfg().get<Record<string, string[]>>('taskCategoryKeywords', {}),
+    manualTags,
+  };
+}
+
+function guardrailConfig() {
+  return {
+    enabled: cfg().get<boolean>('guardrailEnabled', true),
+    startPercent: cfg().get<number>('guardrailStartPercent', 100),
+    stepPercent: cfg().get<number>('guardrailStepPercent', 10),
+    modal: cfg().get<boolean>('guardrailModal', false),
+  };
+}
+function guardrailFor(context: vscode.ExtensionContext, todayPercent: number | null, provider: 'copilot' | 'ollama' = 'copilot') {
+  const key = provider === 'ollama' ? OLLAMA_GUARDRAIL_KEY : GUARDRAIL_KEY;
+  return evaluateGuardrail(todayPercent, context.globalState.get<GuardrailState | null>(key, null), dateKey(new Date()), guardrailConfig());
+}
+function providerMode(): ProviderMode { return cfg().get<ProviderMode>('provider', 'copilot'); }
+function activeChatTab() {
+  const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
+  return chatTabIdentity({ label: tab?.label, viewType: (tab?.input as { viewType?: string } | undefined)?.viewType });
+}
+function currentChat(context: vscode.ExtensionContext): { current: CurrentChatModel; note: string; sessionKey: string | null } {
+  const manualModel = cfg().get<string>('currentChatModelManual', '').trim();
+  const manualStored = context.globalState.get<CurrentChatModel | null>(CURRENT_CHAT_MANUAL_KEY, null);
+  const manual = manualModel ? { provider: mapModelToProvider({ id: manualModel, name: manualModel, localModels: lastOllama?.localModels ?? [] }), model: manualModel, source: 'manual' as const, updatedAt: new Date().toISOString() } : manualStored;
+  const inferred = inferCurrentProvider({
+    lastModel: lastOllama?.usage?.totals.groups[0]?.model ?? null,
+    routerEconomyModel: providerMode() === 'ollama' ? cfg().get<string>('ollamaRouterEconomyModel', '') : cfg().get<string>('routerEconomyModel', ''),
+    providerMode: providerMode(), localModels: lastOllama?.localModels ?? [],
+  });
+  const resolved = resolveSessionProvider({
+    activeTab: activeChatTab(),
+    associations: context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}),
+    manual, participant: context.globalState.get<CurrentChatModel | null>(CURRENT_CHAT_PARTICIPANT_KEY, null),
+    lastUsed: context.globalState.get<CurrentChatModel | null>(CURRENT_CHAT_LAST_KEY, null), inferred,
+  });
+  return { current: resolved.current ?? inferred, note: resolved.sourceNote, sessionKey: resolved.sessionKey };
+}
+function routerPlanFor(context: vscode.ExtensionContext, projected = 0) {
+  const current = currentChat(context).current;
+  const useOllama = providerMode() === 'ollama' || providerForMode(current.provider) === 'ollama';
+  const breakdown = context.globalState.get<Breakdown | null>(useOllama ? OLLAMA_BREAKDOWN_KEY : BREAKDOWN_KEY, null);
+  return buildRouterPlan(cfg().get<RouterPresetName>('routerPreset', 'Bilanciato'), {
+    economyModel: useOllama ? cfg().get<string>('ollamaRouterEconomyModel', 'glm-5.3-flash:cloud') : cfg().get<string>('routerEconomyModel', 'Claude Haiku 4.5'),
+    premiumModel: useOllama ? cfg().get<string>('ollamaRouterPremiumModel', 'glm-5.3:cloud') : cfg().get<string>('routerPremiumModel', 'Claude Sonnet 4.5'),
+    historicalMonthCredits: breakdown?.total ?? (projected || null),
+    contextPreset: cfg().get<ContextPresetName>('contextPreset', cfg().get<RouterPresetName>('routerPreset', 'Bilanciato')),
+    includeCopilotIgnore: cfg().get<boolean>('contextExclusionsEnabled', true),
+  });
+}
+
+let remotePlans: PlansConfig | null = null;
+let remotePlansFetchedAt: string | null = null;
+
+function planEntitlement(quotaEntitlement: number): { entitlement: number; label: string; sourceLabel: string } {
+  const plan = cfg().get<string>('plan', 'pro');
+  const resolved = resolveLimit({
+    plan,
+    override: cfg().get<number>('creditsOverride', 0),
+    accountEntitlement: quotaEntitlement,
+    remote: remotePlans,
+    remoteFetchedAt: remotePlansFetchedAt,
+  });
+  return { entitlement: resolved.value, label: plan, sourceLabel: resolved.sourceLabel };
+}
+
+async function maybeFetchRemotePlans(context: vscode.ExtensionContext): Promise<void> {
+  if (!cfg().get<boolean>('remotePlansEnabled', true)) return;
+  const meta = context.globalState.get<{ etag: string | null; fetchedAt: string } | null>(REMOTE_PLANS_META_KEY, null);
+  const hours = Math.max(1, cfg().get<number>('remotePlansHours', 24));
+  if (meta && Date.now() - Date.parse(meta.fetchedAt) < hours * 3600000 && remotePlans) return;
+  const url = cfg().get<string>('remotePlansUrl', '');
+  if (!url.startsWith('https://')) return;
+  const result = await fetchRemotePlans(url, meta?.etag ?? null);
+  if (result.notModified) {
+    await context.globalState.update(REMOTE_PLANS_META_KEY, { etag: meta?.etag ?? null, fetchedAt: new Date().toISOString() });
+    return;
+  }
+  if (!result.config) return; // fallback: ultimo valore buono in cache, poi bundled
+  const change = planLimitChange(remotePlans, result.config, cfg().get<string>('plan', 'pro'));
+  remotePlans = result.config;
+  remotePlansFetchedAt = new Date().toISOString();
+  await context.globalState.update(REMOTE_PLANS_KEY, result.config);
+  await context.globalState.update(REMOTE_PLANS_META_KEY, { etag: result.etag, fetchedAt: remotePlansFetchedAt });
+  if (change) {
+    vscode.window.showInformationMessage(
+      `Copilot Credits: limite piano aggiornato da config remota ${change.from} -> ${change.to} crediti/mese. Changelog: https://github.com/60stech/copilot-credits-monitor/blob/main/CHANGELOG.md`
+    );
+  }
+  updateStatusBar(context);
+}
+
+async function getToken(): Promise<string | null> {
+  // Sessione GitHub di VS Code: il token non viene salvato ne' loggato qui.
+  const session = await vscode.authentication.getSession('github', ['read:user'], { createIfNone: false });
+  return session?.accessToken ?? null;
+}
+
+async function refresh(context: vscode.ExtensionContext, interactive = false): Promise<void> {
+  if (providerMode() === 'ollama') {
+    await refreshOllama(context, interactive);
+    updateStatusBar(context);
+    return;
+  }
+  try {
+    const token = await getToken();
+    if (!token) {
+      lastError = 'Nessuna sessione GitHub in VS Code: accedi a GitHub da VS Code (icona account) e riprova.';
+      if (interactive) {
+        const session = await vscode.authentication.getSession('github', ['read:user'], { createIfNone: true });
+        if (!session) throw new Error(lastError);
+        return refresh(context, false);
+      }
+      throw new Error(lastError);
+    }
+    const quota = await fetchQuota(token);
+    lastQuota = quota;
+    lastError = null;
+    await context.globalState.update(LAST_QUOTA_KEY, quota);
+    if (quota.premium) {
+      const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
+      snaps.push({ at: new Date().toISOString(), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement });
+      await context.globalState.update(SNAP_KEY, pruneSnapshots(snaps, 400));
+      creditsDb?.insertSnapshot({ timestamp: new Date().toISOString(), plan: cfg().get('plan', 'pro'), quotaType: 'premium', used: Math.max(0, quota.premium.entitlement - quota.premium.remaining), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? undefined, source: 'endpoint-quota' });
+      creditsDb?.compact(new Date(), cfg().get<number>('keepDailyMonths', 0), cfg().get<number>('rawSnapshotDays', 7));
+    }
+  } catch (e) {
+    lastError = e instanceof Error ? e.message : String(e);
+    dbFilePath = path.join(context.globalStorageUri.fsPath, 'copilot-credits-monitor.sqlite');
+  CreditsDb.open(dbFilePath).then((db) => {
+    creditsDb = db;
+    db.compact(new Date(), cfg().get<number>('keepDailyMonths', 0), cfg().get<number>('rawSnapshotDays', 7));
+  }).catch(() => { creditsDb = null; });
+  const cached = context.globalState.get<QuotaResult | null>(LAST_QUOTA_KEY, null);
+    if (cached) lastQuota = { ...cached, stale: true };
+    if (interactive) vscode.window.showWarningMessage(`Copilot Credits: ${lastError}`);
+  }
+  if (providerMode() === 'both') await refreshOllama(context, interactive);
+  updateStatusBar(context);
+}
+
+function ollamaEntitlementCents(): { cents: number; remainingCents: number; usedTodayCents: number | undefined; label: string; sourceLabel: string } {
+  const plan = cfg().get<string>('ollamaPlan', 'pro');
+  const balance = lastOllama?.balance;
+  const budgetUsd = cfg().get<number>('ollamaBudgetUsd', 0);
+  const resolved = resolveOllamaIncludedUsd({
+    plan,
+    overrideUsd: cfg().get<number>('ollamaIncludedUsdOverride', 0),
+    accountAllowanceUsd: balance?.allowanceUsd ?? null,
+    remote: remotePlans,
+  });
+  const allowanceUsd = resolved.value > 0 ? resolved.value : budgetUsd;
+  const includedRemaining = balance?.includedBalanceUsd ?? null;
+  const usageUsd = lastOllama?.usage?.totals.usageUsd ?? null;
+  let remainingUsd: number;
+  if (includedRemaining !== null && resolved.value > 0) remainingUsd = includedRemaining;
+  else if (allowanceUsd > 0 && usageUsd !== null) remainingUsd = Math.max(0, allowanceUsd - usageUsd);
+  else remainingUsd = balance?.purchasedBalanceUsd ?? 0;
+  const today = dateKey(new Date());
+  const todayBucket = lastOllama?.usage?.buckets.find((b) => b.from.slice(0, 10) === today);
+  return {
+    cents: Math.round(allowanceUsd * 100),
+    remainingCents: Math.round(remainingUsd * 100),
+    usedTodayCents: todayBucket?.usageUsd !== null && todayBucket?.usageUsd !== undefined ? todayBucket.usageUsd * 100 : undefined,
+    label: plan,
+    sourceLabel: resolved.value > 0 ? resolved.sourceLabel : budgetUsd > 0 ? 'budget personale USD' : 'nessun allowance/budget',
+  };
+}
+
+function ollamaPacing(context: vscode.ExtensionContext) {
+  const plan = cfg().get<string>('ollamaPlan', 'pro');
+  if (plan === 'local' || !lastOllama?.balance || lastOllama.balance.kind === 'legacy') return null;
+  const ent = ollamaEntitlementCents();
+  if (ent.cents <= 0) return null;
+  const pacing = pacingFor(context, ent.cents, ent.remainingCents, ent.usedTodayCents, {
+    resetAt: lastOllama.balance.periodUntil,
+    periodStartAt: lastOllama.balance.periodFrom,
+  });
+  return { pacing, ...ent };
+}
+
+async function refreshOllama(context: vscode.ExtensionContext, interactive = false): Promise<void> {
+  const plan = cfg().get<string>('ollamaPlan', 'pro');
+  let localModels: string[] = [];
+  let localError: string | null = null;
+  try {
+    localModels = await fetchOllamaLocalModels({ baseUrl: cfg().get<string>('ollamaLocalBaseUrl', 'http://localhost:11434') });
+  } catch (e) {
+    localError = `Server locale Ollama non raggiungibile (${cfg().get<string>('ollamaLocalBaseUrl', 'http://localhost:11434')}): statistiche locali n/d.`;
+  }
+  if (plan === 'local') {
+    lastOllama = { balance: null, usage: null, localModels, fetchedAt: new Date().toISOString(), stale: false, error: null, localError };
+    await context.globalState.update(LAST_OLLAMA_KEY, lastOllama);
+    return;
+  }
+  const apiKey = await context.secrets.get(OLLAMA_SECRET_KEY);
+  if (!apiKey) {
+    const error = 'API key Ollama assente: usa «Copilot Credits: imposta API key Ollama» (SecretStorage VS Code).';
+    lastOllama = { balance: lastOllama?.balance ?? null, usage: lastOllama?.usage ?? null, localModels, fetchedAt: lastOllama?.fetchedAt ?? new Date().toISOString(), stale: Boolean(lastOllama), error, localError };
+    if (interactive) vscode.window.showWarningMessage(`Copilot Credits: ${error}`);
+    return;
+  }
+  try {
+    const cloud = await fetchOllamaCloud(apiKey, { scope: cfg().get<'self' | 'team'>('ollamaScope', 'self') });
+    lastOllama = { ...cloud, localModels, fetchedAt: new Date().toISOString(), stale: false, error: null, localError };
+    await context.globalState.update(LAST_OLLAMA_KEY, lastOllama);
+    const breakdown = ollamaBreakdown(cloud.usage, context.globalState.get<string | null>(SESSION_CATEGORY_KEY, null));
+    await context.globalState.update(OLLAMA_BREAKDOWN_KEY, breakdown);
+    const ent = ollamaEntitlementCents();
+    if (ent.cents > 0) {
+      creditsDb?.insertSnapshot({
+        timestamp: new Date().toISOString(), plan, quotaType: 'ollama-credits', provider: 'ollama',
+        used: Math.max(0, ent.cents - ent.remainingCents), remaining: ent.remainingCents, entitlement: ent.cents,
+        resetDate: cloud.balance.periodUntil ?? undefined, source: 'ollama-api-balance',
+      });
+    }
+    // Storico giornaliero provider separato da bucket usage ufficiali (UTC dichiarato).
+    for (const bucket of cloud.usage.buckets) {
+      if (bucket.usageUsd === null) continue;
+      creditsDb?.upsertDaily(bucket.from.slice(0, 10), 'ollama-credits', bucket.usageUsd * 100, 0, 'ollama');
+    }
+    creditsDb?.replaceProviderBreakdown('ollama', cloud.usage.buckets.flatMap((bucket) => bucket.groups.filter((g) => g.usageUsd !== null).map((g) => ({
+      date: bucket.from.slice(0, 10), model: g.model,
+      task: context.globalState.get<string | null>(SESSION_CATEGORY_KEY, null) || 'Altro/Non classificato',
+      credits: (g.usageUsd ?? 0) * 100, requests: g.requestCount,
+      tokensIn: g.inputTokens ?? undefined, tokensOut: g.outputTokens ?? undefined, tokensCache: g.cachedInputTokens ?? undefined,
+      classificationSource: context.globalState.get<string | null>(SESSION_CATEGORY_KEY, null) ? 'manual' : 'unclassified',
+    }))), 'ollama-api-usage');
+    creditsDb?.compact(new Date(), cfg().get<number>('keepDailyMonths', 0), cfg().get<number>('rawSnapshotDays', 7));
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    const cached = context.globalState.get<OllamaResult | null>(LAST_OLLAMA_KEY, null);
+    lastOllama = cached ? { ...cached, localModels, stale: true, error, localError } : { balance: null, usage: null, localModels, fetchedAt: new Date().toISOString(), stale: true, error, localError };
+    if (interactive) vscode.window.showWarningMessage(`Copilot Credits: ${error}`);
+  }
+}
+
+
+function periodStart(context: vscode.ExtensionContext): { date: string | null; source: 'setting' | 'first-snapshot' } {
+  const declared = cfg().get<string>('periodStartDate', '').trim();
+  if (declared) return { date: declared, source: 'setting' };
+  if (cfg().get<boolean>('useFirstSnapshotAsPeriodStart', false)) {
+    const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
+    if (snaps.length) return { date: snaps[0].at, source: 'first-snapshot' };
+  }
+  return { date: null, source: 'setting' };
+}
+function scheduleSettings() {
+  return { workStartTime: cfg().get<string>('workStartTime', '09:00'), workEndTime: cfg().get<string>('workEndTime', '18:00'), lunchStartTime: cfg().get<string>('lunchStartTime', '13:00'), lunchEndTime: cfg().get<string>('lunchEndTime', '14:00') };
+}
+function effectiveWorkdayHours(): number {
+  const override = cfg().get<number>('workdayHours', 0);
+  return override > 0 ? normalizeWorkdayHours(override) : resolveWorkSchedule(scheduleSettings()).derivedHours;
+}
+function pacingFor(context: vscode.ExtensionContext, entitlement: number, remaining: number, usedToday?: number, opts: { resetAt?: string | null; periodStartAt?: string | null } = {}) {
+  const period = periodStart(context);
+  return computePacing({
+    entitlement, remaining, now: new Date(),
+    workdays: cfg().get<number[]>('workdays', [1, 2, 3, 4, 5]),
+    holidays: excludedDates(), dayWeights: dayWeights(dayMarks(), permessoHours(), effectiveWorkdayHours()),
+    dayHours: dayWorkHoursMap({ marks: dayMarks(), permessoHours: permessoHours(), schedules: daySchedules(), standardHours: effectiveWorkdayHours(), workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: cfg().get<string[]>('holidays', []), from: new Date(new Date().getFullYear(), new Date().getMonth()-3, 1), to: new Date(new Date().getFullYear(), new Date().getMonth()+3, 0) }),
+    workdayHours: cfg().get<number>('workdayHours', 0),
+    ...(daySchedules()[dateKey(new Date())] ? { workStartTime: daySchedules()[dateKey(new Date())].start, workEndTime: daySchedules()[dateKey(new Date())].end, lunchStartTime: daySchedules()[dateKey(new Date())].lunchStart ?? '', lunchEndTime: daySchedules()[dateKey(new Date())].lunchEnd ?? '' } : scheduleSettings()),
+    usedToday, resetAt: opts.resetAt !== undefined ? opts.resetAt : lastQuota?.quotaResetDate ?? null,
+    periodStartAt: opts.periodStartAt !== undefined ? opts.periodStartAt : period.date, periodStartSource: period.source,
+  });
+}
+
+function dayMarks(): DayMarks {
+  return normalizeDayMarks(cfg().get('dayTypes', {}));
+}
+function permessoHours(): PermessoHours {
+  return normalizePermessoHours(cfg().get('permessoHours', {}), effectiveWorkdayHours());
+}
+function daySchedules(): DaySchedules { return normalizeDaySchedules(cfg().get('daySchedules', {})); }
+async function saveDaySchedules(s: DaySchedules): Promise<void> { await cfg().update('daySchedules', s, vscode.ConfigurationTarget.Global); }
+function excludedDates(): string[] {
+  return nonWorkingDates(dayMarks(), cfg().get<string[]>('holidays', []), permessoHours(), effectiveWorkdayHours());
+}
+async function saveDayMarks(marks: DayMarks): Promise<void> {
+  await cfg().update('dayTypes', marks, vscode.ConfigurationTarget.Global);
+}
+async function savePermessoHours(hours: PermessoHours): Promise<void> {
+  await cfg().update('permessoHours', hours, vscode.ConfigurationTarget.Global);
+}
+let calendarPanel: vscode.WebviewPanel | undefined;
+let calendarOffset = 0;
+const markUndoStack: MarkChange[] = [];
+function openCalendar(context: vscode.ExtensionContext): void {
+  if (!calendarPanel) {
+    calendarPanel = vscode.window.createWebviewPanel('copilotCredits.calendar', 'Calendario festività/ferie/permessi', vscode.ViewColumn.One, { enableScripts: true });
+    calendarPanel.onDidDispose(() => { calendarPanel = undefined; });
+    calendarPanel.webview.onDidReceiveMessage(async (msg: { type: string; date?: string; dayType?: DayType; offset?: number; permessoHours?: number | null; workdayHours?: number; schedule?: DaySchedule }) => {
+      const now = new Date();
+      const shown = new Date(now.getFullYear(), now.getMonth() + calendarOffset, 1);
+      if (msg.type === 'month') calendarOffset = msg.offset === 1 ? 1 : 0;
+      else if ((msg.type === 'daySchedule' || msg.type === 'resetDaySchedule') && msg.date) {
+        const beforeSchedule = daySchedules()[msg.date] ?? null;
+        const afterSchedule = msg.type === 'resetDaySchedule' ? null : msg.schedule ?? null;
+        if (afterSchedule && !validateDaySchedule(afterSchedule)) { vscode.window.showWarningMessage('Copilot Credits: orario giorno invalido, fine dopo inizio e pausa dentro orario.'); return; }
+        const next = { ...daySchedules() };
+        if (afterSchedule) next[msg.date] = afterSchedule; else delete next[msg.date];
+        await saveDaySchedules(next);
+        creditsDb?.saveDaySchedule(msg.date, afterSchedule);
+        const permesso = msg.permessoHours ?? 0;
+        if (msg.type === 'daySchedule' && permesso > 0) {
+          const standard = effectiveWorkdayHours();
+          const hours = validatePermessoHours(permesso, standard);
+          if (hours === null) { vscode.window.showWarningMessage(`Copilot Credits: ore permesso invalide, da 0 a ${standard}.`); return; }
+          await saveDayMarks(applyMark(dayMarks(), msg.date, 'permesso'));
+          await savePermessoHours(applyPermessoHours(permessoHours(), msg.date, 'permesso', hours));
+          creditsDb?.saveDayMark(msg.date, 'permesso', hours);
+        }
+        creditsDb?.logDayMarkChange(msg.date, dayMarks()[msg.date] ?? null, dayMarks()[msg.date] ?? null, permessoHours()[msg.date] ?? null, permessoHours()[msg.date] ?? null, beforeSchedule, afterSchedule);
+        markUndoStack.push({ date: msg.date, before: dayMarks()[msg.date] ?? null, after: dayMarks()[msg.date] ?? null, beforeHours: permessoHours()[msg.date] ?? null, afterHours: permessoHours()[msg.date] ?? null, beforeSchedule, afterSchedule, at: new Date().toISOString() });
+      }
+      else if (msg.type === 'workdayHours' && msg.workdayHours !== undefined) {
+        if (!Number.isFinite(msg.workdayHours) || msg.workdayHours <= 0 || msg.workdayHours > 24) { vscode.window.showWarningMessage('Copilot Credits: ore giornata invalide, valore maggiore di 0 e massimo 24.'); return; }
+        await cfg().update('workdayHours', msg.workdayHours, vscode.ConfigurationTarget.Global);
+      } else if (msg.type === 'mark' && msg.date && msg.dayType) {
+        // Nessun blocco: modificabile anytime, giorni passati/futuri inclusi.
+        const standard = effectiveWorkdayHours();
+        const hours = msg.dayType === 'permesso' ? validatePermessoHours(msg.permessoHours, standard) : null;
+        if (msg.dayType === 'permesso' && hours === null) { vscode.window.showWarningMessage(`Copilot Credits: ore permesso invalide, inserisci da 0 a ${standard} ore.`); return; }
+        const before = dayMarks()[msg.date] ?? null;
+        const beforeHours = before === 'permesso' ? permessoHours()[msg.date] ?? null : null;
+        const after = msg.dayType === 'lavorativo' ? null : msg.dayType;
+        await saveDayMarks(applyMark(dayMarks(), msg.date, msg.dayType));
+        await savePermessoHours(applyPermessoHours(permessoHours(), msg.date, msg.dayType, hours));
+        creditsDb?.saveDayMark(msg.date, msg.dayType, hours);
+        creditsDb?.logDayMarkChange(msg.date, before, after, beforeHours, hours);
+        markUndoStack.push({ date: msg.date, before, after, beforeHours, afterHours: hours, at: new Date().toISOString() });
+      } else if (msg.type === 'undo') {
+        const change = markUndoStack.pop();
+        if (change) {
+          await saveDayMarks(undoMark(dayMarks(), change));
+          await savePermessoHours(undoPermessoHours(permessoHours(), change));
+          creditsDb?.saveDayMark(change.date, change.before ?? 'lavorativo', change.beforeHours ?? null);
+          const nextSchedules = { ...daySchedules() };
+          if (change.beforeSchedule) nextSchedules[change.date] = change.beforeSchedule; else if (change.afterSchedule) delete nextSchedules[change.date];
+          await saveDaySchedules(nextSchedules);
+          creditsDb?.saveDaySchedule(change.date, change.beforeSchedule ?? null);
+          creditsDb?.logDayMarkChange(change.date, change.after, change.before, change.afterHours ?? null, change.beforeHours ?? null, change.afterSchedule ?? null, change.beforeSchedule ?? null);
+        }
+      } else if (msg.type === 'resetMonth') {
+        const confirm = await vscode.window.showWarningMessage('Azzerare le marcature di questo mese?', { modal: true }, 'Azzera');
+        if (confirm !== 'Azzera') return;
+        await saveDayMarks(resetMonthMarks(dayMarks(), shown.getFullYear(), shown.getMonth()));
+        await savePermessoHours(resetMonthPermessoHours(permessoHours(), shown.getFullYear(), shown.getMonth()));
+        await saveDaySchedules(Object.fromEntries(Object.entries(daySchedules()).filter(([d]) => !d.startsWith(`${shown.getFullYear()}-${String(shown.getMonth()+1).padStart(2,'0')}-`))));
+        creditsDb?.clearDayMarksMonth(`${shown.getFullYear()}-${String(shown.getMonth() + 1).padStart(2, '0')}-`);
+      } else if (msg.type === 'applySuggestions') {
+        const suggested = suggestMonthMarks(shown.getFullYear(), shown.getMonth(), cfg().get<number[]>('workdays', [1,2,3,4,5]));
+        const confirm = await vscode.window.showWarningMessage(
+          `Precompilare ${Object.keys(suggested).length} giorni del mese successivo con weekend e festività italiane note? Le marcature esistenti restano.`,
+          { modal: true }, 'Precompila');
+        if (confirm !== 'Precompila') return;
+        const merged = { ...suggested, ...dayMarks() };
+        await saveDayMarks(merged);
+        for (const [date, type] of Object.entries(suggested)) if (!dayMarks()[date]) creditsDb?.saveDayMark(date, type);
+      }
+      updateStatusBar(context); // ricalcolo immediato budget/media/esaurimento/guardrail
+      openCalendar(context);
+    });
+  }
+  const now = new Date();
+  const shown = new Date(now.getFullYear(), now.getMonth() + calendarOffset, 1);
+  const cur = currentPacing(context);
+  calendarPanel.webview.html = renderCalendarHtml({
+    year: shown.getFullYear(), month0: shown.getMonth(), marks: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), daySchedules: daySchedules(),
+    workdays: cfg().get<number[]>('workdays', [1, 2, 3, 4, 5]),
+    summary: cur ? {
+      periodWorkdays: cur.pacing.periodWorkdays,
+      dailyBudgetBase: cur.pacing.dailyBudgetBase,
+      avgPerWorkdayElapsed: cur.pacing.avgPerWorkdayElapsed,
+      projectedPercent: cur.pacing.projectedPercent,
+      exhaustionText: formatExhaustion(cur.pacing),
+    } : null,
+    nonce: Math.random().toString(36).slice(2),
+    isNextMonth: calendarOffset === 1,
+    canUndo: markUndoStack.length > 0,
+    history: (creditsDb?.listDayMarkHistory(12) ?? []) as MarkChange[],
+  });
+  calendarPanel.reveal(vscode.ViewColumn.One);
+}
+
+function currentPacing(context: vscode.ExtensionContext) {
+  const premium = lastQuota?.premium;
+  if (!premium) return null;
+  const { entitlement, label, sourceLabel } = planEntitlement(premium.entitlement);
+  const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
+  const usedToday = usedOnDay(snaps, dateKey(new Date())) ?? undefined;
+  const pacing = pacingFor(context, entitlement, premium.remaining, usedToday);
+  return { pacing, entitlement, label, sourceLabel, remaining: premium.remaining, snaps };
+}
+
+function updateCurrentProviderStatusBar(context: vscode.ExtensionContext): void {
+  const { current, note } = currentChat(context);
+  const copilot = currentPacing(context);
+  const ollama = ollamaPacing(context);
+  const isOllama = providerForMode(current.provider) === 'ollama';
+  const pacing = isOllama ? ollama?.pacing : copilot?.pacing;
+  const planLabel = isOllama ? ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')) : planDisplayNameForStatus(cfg().get<string>('plan', 'pro'));
+  const ind = pacing ? usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
+  const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+  currentProviderStatusBar.text = current.provider === 'unknown'
+    ? formatCurrentProvider(current, true)
+    : formatChatIndicator({
+      circle, providerLabel: providerLabel(current.provider), planLabel, model: current.model,
+      percentUsed: pacing?.monthPercent ?? null, trendPercent: pacing?.projectedPercent ?? null,
+      exhaustionShort: cfg().get<boolean>('showExhaustionInStatusBar', true) && pacing ? formatExhaustionShort(pacing) : null,
+      current: true,
+    });
+  currentProviderStatusBar.tooltip = `Provider chat corrente: ${providerLabel(current.provider)}${current.model ? ` · modello ${current.model}` : ''}. Fonte: ${note}; ${sourceLabel(current.source)}. Click: dropdown QuickPick Copilot/Ollama Pro/Ollama locale/Automatico chat corrente, associazione per chat. VS Code status bar non ha dropdown nativo: QuickPick ancorato al comando. API VS Code non espone chat generica attiva o modello picker; rilevamento reale solo richiesta al participant @router60stech.`;
+  currentProviderStatusBar.command = 'copilotCredits.selectCurrentChatProvider';
+  currentProviderStatusBar.show();
+}
+
+function planDisplayNameForStatus(plan: string): string {
+  const map: Record<string, string> = { free: 'Free', pro: 'Pro', proPlus: 'Pro+', max: 'Max', business: 'Business', enterprise: 'Enterprise', legacyPro: 'Pro legacy', legacyProPlus: 'Pro+ legacy' };
+  return map[plan] ?? plan;
+}
+
+function completionsProvider(context: vscode.ExtensionContext): CompletionsProvider {
+  const workspaceChoice = context.workspaceState.get<CompletionsProvider | null>('copilotCredits.completionsProviderWorkspace', null);
+  if (cfg().get<string>('completionsScope', 'global') === 'workspace' && workspaceChoice) return workspaceChoice;
+  return cfg().get<CompletionsProvider>('completionsProvider', 'copilot');
+}
+
+function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
+  const provider = completionsProvider(context);
+  const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
+  completionsStatusBar.command = 'copilotCredits.selectCompletionsProvider';
+  if (provider === 'ollama-local' || provider === 'none') {
+    completionsStatusBar.text = formatCompletionsIndicator({ circle: '🟢', provider, planLabel: 'Locale', percentUsed: null, remaining: null, unlimited: provider === 'ollama-local' });
+    completionsStatusBar.tooltip = provider === 'none'
+      ? 'Autocompletamento: nessuno selezionato. Click: dropdown provider completions separato da AI chat.'
+      : 'Autocompletamento Ollama locale: illimitato, statistiche dichiarate. Provider completions globale/workspace, non per singola chat. Click: dropdown separato.';
+    completionsStatusBar.show();
+    return;
+  }
+  if (provider === 'ollama-cloud') {
+    const op = ollamaPacing(context);
+    const ind = op ? usageIndicator(op.pacing.monthPercent, op.pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
+    const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+    completionsStatusBar.text = formatCompletionsIndicator({
+      circle, provider, planLabel: ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')),
+      percentUsed: op?.pacing.monthPercent ?? null, remaining: null,
+      trendPercent: op?.pacing.projectedPercent ?? null,
+      exhaustionShort: showExh && op ? formatExhaustionShort(op.pacing) : null,
+    });
+    completionsStatusBar.tooltip = 'Autocompletamento Ollama cloud: percentuale dal budget crediti Ollama, API usage non separa completions da chat, dichiarato. Colore/trend indipendenti da AI chat. Click: dropdown completions globale/workspace.';
+    completionsStatusBar.show();
+    return;
+  }
+  const snap = lastQuota?.completions;
+  const pacing = snap && !snap.unlimited && snap.entitlement > 0 ? pacingFor(context, snap.entitlement, snap.remaining) : null;
+  const ind = pacing ? usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
+  const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+  completionsStatusBar.text = formatCompletionsIndicator({
+    circle, provider, planLabel: planDisplayNameForStatus(cfg().get<string>('plan', 'pro')),
+    percentUsed: pacing?.monthPercent ?? null, remaining: snap && pacing ? snap.remaining : null,
+    trendPercent: pacing?.projectedPercent ?? null,
+    exhaustionShort: showExh && pacing ? formatExhaustionShort(pacing) : null,
+    unlimited: Boolean(snap?.unlimited || (snap && snap.entitlement <= 0)),
+  });
+  completionsStatusBar.tooltip = pacing && snap
+    ? `Autocompletamento Copilot ${planDisplayNameForStatus(cfg().get<string>('plan', 'pro'))}: ${pacing.monthPercent.toFixed(1)}%, ${snap.remaining.toFixed(0)} rimasti, trend ${pacing.projectedPercent.toFixed(1)}%.${formatExhaustion(pacing, 'completions') ? ' ' + formatExhaustion(pacing, 'completions') + '.' : ''} Provider completions separato da AI chat, globale/workspace. Click: dropdown completions.`
+    : 'Autocompletamento Copilot: illimitato o snapshot assente n/d dichiarato. Provider separato da AI chat. Click: dropdown completions.';
+  completionsStatusBar.show();
+}
+
+
+function updateOllamaStatusBar(context: vscode.ExtensionContext): void {
+  const mode = providerMode();
+  if (mode === 'copilot') { ollamaStatusBar.hide(); return; }
+  const plan = cfg().get<string>('ollamaPlan', 'pro');
+  const current = currentChat(context).current;
+  const isCurrent = providerForMode(current.provider) === 'ollama';
+  const display = cfg().get<string>('currentChatProviderDisplay', 'evidenzia-altro-compatto');
+  const compactOther = display === 'evidenzia-altro-compatto' && !isCurrent && current.provider !== 'unknown';
+  if (display === 'evidenzia-altro-nascosto' && !isCurrent && current.provider !== 'unknown') { ollamaStatusBar.hide(); return; }
+  const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
+  if (plan === 'local') {
+    ollamaStatusBar.text = formatOllamaStatusBar({ circle: '🟢', planLabel: 'Locale', monthPercent: null, local: true, compact: compactOther, current: isCurrent });
+    ollamaStatusBar.tooltip = `Ollama locale illimitato. Modelli: ${lastOllama?.localModels.join(', ') || 'n/d'}. Statistiche dichiarate, nessun costo cloud. Click: dettaglio Ollama.`;
+    ollamaStatusBar.show(); return;
+  }
+  const op = ollamaPacing(context);
+  if (!op) {
+    const usedUsd = lastOllama?.usage?.totals.usageUsd ?? null;
+    ollamaStatusBar.text = formatOllamaStatusBar({ circle: '⚪', planLabel: ollamaPlanLabel(plan), monthPercent: null, usedUsd, compact: compactOther, current: isCurrent });
+    ollamaStatusBar.tooltip = lastOllama?.error ?? 'Ollama: balance/budget non disponibile, percentuale n/d dichiarata. Click: dettaglio Ollama e impostazione API key SecretStorage.';
+    ollamaStatusBar.show(); return;
+  }
+  const ind = usageIndicator(op.pacing.monthPercent, op.pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95));
+  const circle = ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+  const guardrail = guardrailFor(context, op.pacing.todayPercentOfBase, 'ollama');
+  ollamaStatusBar.text = formatOllamaStatusBar({
+    circle, planLabel: ollamaPlanLabel(plan), monthPercent: op.pacing.monthPercent,
+    todayPercent: op.pacing.todayPercentOfBase, trendPercent: op.pacing.projectedPercent,
+    exhaustionShort: showExh ? formatExhaustionShort(op.pacing) : null,
+    remainingUsd: op.remainingCents / 100, locked: guardrail.locked, compact: compactOther, current: isCurrent,
+  });
+  ollamaStatusBar.color = ind.color === 'red' ? '#e5534b' : ind.color === 'orange' ? '#f0883e' : '#3fb950';
+  ollamaStatusBar.tooltip = `Ollama ${ollamaPlanLabel(plan)} (fonte limiti: ${op.sourceLabel}). ${guardrail.message} Usati $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)}, trend ${op.pacing.projectedPercent.toFixed(1)}%, reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''} API key solo SecretStorage. Click: dettaglio Ollama.`;
+  ollamaStatusBar.show();
+  if (guardrail.locked && guardrail.lockedAtPercent !== null && ollamaGuardrailAlertedAt !== guardrail.lockedAtPercent) {
+    ollamaGuardrailAlertedAt = guardrail.lockedAtPercent;
+    void vscode.window.showWarningMessage(`Ollama: ${guardrail.message}`, { modal: guardrailConfig().modal }, 'Sblocca fino prossima soglia').then(async (choice) => {
+      if (choice === 'Sblocca fino prossima soglia') await unlockGuardrailCommand(context, 'ollama');
+    });
+  }
+  if (!guardrail.locked) ollamaGuardrailAlertedAt = 0;
+}
+
+
+function updateStatusBar(context: vscode.ExtensionContext): void {
+  updateCurrentProviderStatusBar(context);
+  updateOllamaStatusBar(context);
+  updateCompletionsIndicator(context);
+  const cur = currentPacing(context);
+  const mode = providerMode();
+  const current = currentChat(context).current;
+  const display = cfg().get<string>('currentChatProviderDisplay', 'evidenzia-altro-compatto');
+  if (mode === 'ollama' || (display === 'evidenzia-altro-nascosto' && providerForMode(current.provider) === 'ollama')) {
+    statusBar.hide(); updateCompletionsIndicator(context);
+    if (mode === 'ollama') return;
+  }
+  if (!cur) {
+    statusBar.text = '$(copilot) crediti: —';
+    statusBar.tooltip = lastError ?? 'Quota Copilot non ancora letta. Clicca per aggiornare.';
+    statusBar.show();
+    return;
+  }
+  const { pacing } = cur;
+  const indicator = usageIndicator(pacing.monthPercent, pacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95));
+  const circle = indicator.color === 'red' ? '🔴' : indicator.color === 'orange' ? '🟠' : '🟢';
+  const colorName = indicator.color === 'red' ? 'rosso' : indicator.color === 'orange' ? 'arancione' : 'verde';
+  const determiningMetric = indicator.determinedBy === 'trend'
+    ? `trend fine mese ${pacing.projectedPercent.toFixed(1)}%`
+    : `percentuale attuale ${pacing.monthPercent.toFixed(1)}%`;
+  const guardrail = guardrailFor(context, pacing.todayPercentOfBase);
+  const compSnap = lastQuota?.completions;
+  const compPacing = compSnap && !compSnap.unlimited && compSnap.entitlement > 0
+    ? pacingFor(context, compSnap.entitlement, compSnap.remaining)
+    : null;
+  const showExh = cfg().get<boolean>('showExhaustionInStatusBar', true);
+  statusBar.text = formatStatusBar({
+    circle,
+    exhaustionShort: showExh ? formatExhaustionShort(pacing) : null,
+    planLabel: cur.label,
+    monthPercent: pacing.monthPercent,
+    todayPercent: pacing.todayPercentOfBase,
+    trendPercent: pacing.projectedPercent,
+    locked: guardrail.locked,
+    format: cfg().get<StatusBarFormat>('statusBarFormat', 'esteso'),
+    completions: compSnap && compPacing ? { percentUsed: compPacing.monthPercent, remaining: compSnap.remaining, trendPercent: compPacing.projectedPercent, exhaustionShort: showExh ? formatExhaustionShort(compPacing) : null } : null,
+  });
+  if (providerForMode(current.provider) === 'copilot') statusBar.text = `▶ ${statusBar.text}`;
+  else if (display === 'evidenzia-altro-compatto' && providerForMode(current.provider) === 'ollama') statusBar.text = `${circle} 🤖 Copilot ${pacing.monthPercent.toFixed(0)}%${showExh && formatExhaustionShort(pacing) ? ` · 📈 ${formatExhaustionShort(pacing)}` : ''}`;
+  statusBar.color = indicator.color === 'red' ? '#e5534b' : indicator.color === 'orange' ? '#f0883e' : '#3fb950';
+  // Free: due icone separate modelli/chat e completions, colori 85/95 indipendenti.
+  const isFree = cur.label === 'free';
+  if (isFree) {
+    const chatSnap = lastQuota?.chat;
+    const chatPacing = chatSnap && !chatSnap.unlimited && chatSnap.entitlement > 0
+      ? pacingFor(context, chatSnap.entitlement, chatSnap.remaining)
+      : null;
+    const modelIndicator = chatPacing ? usageIndicator(chatPacing.monthPercent, chatPacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
+    const compIndicator = compPacing ? usageIndicator(compPacing.monthPercent, compPacing.projectedPercent, cfg().get('warnAtPercent', 85), cfg().get('alertAtPercent', 95)) : null;
+    const circleFor = (ind: typeof modelIndicator) => !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+    const free = formatFreeIndicators({
+      modelCircle: circleFor(modelIndicator),
+      completionsCircle: circleFor(compIndicator),
+      modelPercent: chatPacing?.monthPercent ?? null,
+      modelTrendPercent: chatPacing?.projectedPercent ?? null,
+      completionsPercent: compPacing?.monthPercent ?? null,
+      completionsRemaining: compSnap && compPacing ? compSnap.remaining : null,
+      completionsTrendPercent: compPacing?.projectedPercent ?? null,
+      modelExhaustionShort: showExh && chatPacing ? formatExhaustionShort(chatPacing) : null,
+      completionsExhaustionShort: showExh && compPacing ? formatExhaustionShort(compPacing) : null,
+    });
+    statusBar.text = free.model;
+    statusBar.tooltip = chatPacing
+      ? `Modelli/chat Free: ${chatPacing.monthPercent.toFixed(1)}% mese, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}.`
+      : 'Modelli/chat Free: quota modelli non dichiarata o snapshot chat assente, percentuale n/d, nessuna percentuale inventata.';
+    completionsStatusBar.text = free.completions;
+    completionsStatusBar.tooltip = compPacing && compSnap
+      ? `Autocompletamento Free: ${compPacing.monthPercent.toFixed(1)}% mese, ${compSnap.remaining.toFixed(0)} rimasti su ${compSnap.entitlement.toFixed(0)}, trend ${compPacing.projectedPercent.toFixed(1)}%, cerchio indipendente soglie 85/95.${formatExhaustion(compPacing, 'completions') ? ' ' + formatExhaustion(compPacing, 'completions') + '.' : ''}`
+      : 'Autocompletamento Free: snapshot completions assente, n/d dichiarato.';
+    completionsStatusBar.show();
+  } else if (cfg().get<boolean>('showCompletionsStatusBar', false)) {
+    completionsStatusBar.text = compSnap?.unlimited || (compSnap && compSnap.entitlement <= 0) ? '⌨ completions ∞' : '⌨ completions n/d';
+    completionsStatusBar.tooltip = 'Autocompletamento piano pagato: illimitato secondo snapshot, fuori dal meter AI Credits.';
+    completionsStatusBar.show();
+  } else {
+    completionsStatusBar.hide();
+  }
+  if (isFree) { statusBar.tooltip += ' Click: finestra dedicata Modelli e task.'; completionsStatusBar.tooltip += ' Click: sezione autocompletamento dedicata.'; }
+  const comp = lastQuota?.completions;
+  const compText = !comp ? 'completions: snapshot assente' : comp.unlimited || comp.entitlement <= 0 ? 'completions: illimitato' : `completions: ${(comp.entitlement - comp.remaining).toFixed(0)}/${comp.entitlement.toFixed(0)}`;
+  if (!isFree) statusBar.tooltip = `Piano ${cur.label} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: finestra dedicata Modelli e task; menu/settings dalla navigazione o Palette comandi.`;
+  statusBar.show();
+
+  if (indicator.color !== 'green' && alertedLevel !== indicator.color) {
+    alertedLevel = indicator.color;
+    vscode.window.showWarningMessage(
+      `Copilot Credits: cerchio ${colorName} per ${determiningMetric} (attuale ${pacing.monthPercent.toFixed(0)}%, trend ${pacing.projectedPercent.toFixed(0)}%). Budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)} crediti.`
+    );
+  }
+  if (indicator.color === 'green') alertedLevel = '';
+  if (guardrail.locked && guardrail.lockedAtPercent !== null && guardrailAlertedAt !== guardrail.lockedAtPercent) {
+    guardrailAlertedAt = guardrail.lockedAtPercent;
+    const modal = guardrailConfig().modal;
+    void vscode.window.showWarningMessage(guardrail.message, { modal }, 'Sblocca fino prossima soglia').then(async (choice) => {
+      if (choice === 'Sblocca fino prossima soglia') await unlockGuardrailCommand(context);
+    });
+  }
+  if (!guardrail.locked) guardrailAlertedAt = 0;
+  updateCompletionsIndicator(context);
+}
+
+function ollamaDashboardData(context: vscode.ExtensionContext) {
+  const op = ollamaPacing(context);
+  const current = currentChat(context);
+  return {
+    providerMode: providerMode(),
+    ollama: lastOllama,
+    ollamaPlan: cfg().get<string>('ollamaPlan', 'pro'),
+    ollamaPacing: op?.pacing ?? null,
+    ollamaEntitlementCents: op?.cents ?? 0,
+    ollamaBreakdown: context.globalState.get<Breakdown | null>(OLLAMA_BREAKDOWN_KEY, null),
+    ollamaGuardrail: guardrailFor(context, op?.pacing.todayPercentOfBase ?? null, 'ollama'),
+    ollamaHistoryDays: (creditsDb?.dailyUsage('ollama') ?? []).map((d) => ({ ...d, source: 'snapshot-delta' as const, estimated: false })),
+    ollamaHistoryMonths: creditsDb?.monthlyUsage('ollama') ?? [],
+    currentChat: current.current,
+    currentChatNote: current.note,
+  };
+}
+
+
+function openDashboard(context: vscode.ExtensionContext, view: DashboardView = 'dashboard'): void {
+  const cur = currentPacing(context);
+  const titles: Record<DashboardView, string> = { dashboard: 'Copilot Credits', models: 'Modelli e task', completions: 'Autocompletamento', ollama: 'Ollama dettaglio' };
+  let panel = panels.get(view);
+  if (panel) panel.reveal(vscode.ViewColumn.One);
+  else {
+    panel = vscode.window.createWebviewPanel(`copilotCredits.${view}`, titles[view], vscode.ViewColumn.One, { enableScripts: false, enableCommandUris: true });
+    panels.set(view, panel);
+    panel.onDidDispose(() => panels.delete(view));
+  }
+  if (!cur) {
+    panel.webview.html = renderDashboard({
+      view, taskCategories: classifyOptions(context).categories,
+      planLabel: cfg().get('plan', 'pro'), entitlement: 0, remaining: 0,
+      pacing: computePacing({ entitlement: 0, remaining: 0, now: new Date() }),
+      resetDate: null, fetchedAt: new Date().toISOString(), stale: true,
+      error: lastError ?? 'Quota non letta: esegui «Copilot Credits: aggiorna».',
+      series: [], breakdown: null, sampleData: false, completions: lastQuota?.completions ?? null, chat: lastQuota?.chat ?? null, workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: excludedDates(), dayTypes: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), schedule: scheduleSettings(), daySchedules: daySchedules(), snapshots: context.globalState.get<Snapshot[]>(SNAP_KEY, []), movingAverageWorkHours: cfg().get<number>('movingAverageWorkHours', 8), periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source, orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95), ...ollamaDashboardData(context),
+    });
+    return;
+  }
+  panel.webview.html = renderDashboard({
+    view, taskCategories: classifyOptions(context).categories,
+    planLabel: `${cur.label} · limiti: ${cur.sourceLabel}`,
+    entitlement: cur.entitlement,
+    remaining: cur.remaining,
+    pacing: cur.pacing,
+    resetDate: lastQuota?.quotaResetDate ?? null,
+    fetchedAt: lastQuota?.fetchedAt ?? new Date().toISOString(),
+    stale: Boolean(lastQuota?.stale),
+    error: lastError,
+    series: dailySeries(cur.snaps),
+    breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null),
+    sampleData: false,
+    completions: lastQuota?.completions ?? null,
+    chat: lastQuota?.chat ?? null,
+    workdays: cfg().get<number[]>('workdays', [1, 2, 3, 4, 5]),
+    holidays: excludedDates(), dayTypes: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), schedule: scheduleSettings(), daySchedules: daySchedules(), snapshots: context.globalState.get<Snapshot[]>(SNAP_KEY, []), movingAverageWorkHours: cfg().get<number>('movingAverageWorkHours', 8),
+    periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source,
+    historyDays: mergeDays(aggregateDays(cur.snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])),
+    historyMonths: aggregateMonths(mergeDays(aggregateDays(cur.snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []))),
+    insights: buildInsights({ contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), days: mergeDays(aggregateDays(cur.snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
+    orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95),
+    guardrail: guardrailFor(context, cur.pacing.todayPercentOfBase),
+    calibration: buildCalibration({ breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), entitlement: cur.entitlement, used: cur.pacing.used, workdaysRemainingAfterToday: cur.pacing.workdaysRemainingAfterToday, todayWeight: cur.pacing.todayWeight * (1 - cur.pacing.todayScheduleFraction), projectedMonthEnd: cur.pacing.projectedMonthEnd }),
+    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), ...ollamaDashboardData(context),
+  });
+}
+
+async function unlockGuardrailCommand(context: vscode.ExtensionContext, provider: 'copilot' | 'ollama' = 'copilot'): Promise<void> {
+  const cur = provider === 'ollama' ? ollamaPacing(context) : currentPacing(context);
+  const evaluation = guardrailFor(context, cur?.pacing.todayPercentOfBase ?? null, provider);
+  if (!evaluation.locked || evaluation.lockedAtPercent === null) {
+    vscode.window.showInformationMessage(`Copilot Credits: ${evaluation.message}`);
+    return;
+  }
+  const confirm = await vscode.window.showWarningMessage(
+    `Sbloccare il soft-lock a ${evaluation.lockedAtPercent}%? Potrai continuare fino al prossimo blocco ${evaluation.nextThresholdPercent}% del budget giorno. Copilot non era bloccato tecnicamente: questo e' un controllo volontario.`,
+    { modal: true }, 'Sblocca');
+  if (confirm !== 'Sblocca') return;
+  await context.globalState.update(provider === 'ollama' ? OLLAMA_GUARDRAIL_KEY : GUARDRAIL_KEY, unlockGuardrail(evaluation));
+  creditsDb?.logGuardrailUnlock(evaluation.state.date, evaluation.lockedAtPercent, evaluation.todayPercent, provider);
+  updateStatusBar(context);
+  vscode.window.showInformationMessage(`Copilot Credits: sbloccato fino al prossimo blocco ${evaluation.nextThresholdPercent}%. Reset automatico domani.`);
+}
+
+async function routerPlanCommand(context: vscode.ExtensionContext): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders;
+  if (!folders?.length) { vscode.window.showWarningMessage('Copilot Credits: apri una cartella workspace per creare il profilo Router 60s Tech.'); return; }
+  const root = folders[0].uri.fsPath;
+  const preset = await vscode.window.showQuickPick(['Risparmio', 'Bilanciato', 'Qualità'], { title: 'Preset Piano di router 60s Tech' });
+  if (!preset) return;
+  await cfg().update('routerPreset', preset, vscode.ConfigurationTarget.Global);
+  const contextPreset = await vscode.window.showQuickPick(['Risparmio', 'Bilanciato', 'Qualità'], { title: 'Preset ottimizzazione contesto chat (file rilevanti, limiti token, compaction)' });
+  if (!contextPreset) return;
+  await cfg().update('contextPreset', contextPreset, vscode.ConfigurationTarget.Global);
+  const plan = routerPlanFor(context);
+  const diff = previewRouterDiff(root, plan);
+  const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: diff });
+  await vscode.window.showTextDocument(doc, { preview: true });
+  const confirm = await vscode.window.showWarningMessage(
+    `Applicare Piano di router 60s Tech (${preset}, contesto ${contextPreset})? Crea/aggiorna profilo selezionabile «Router 60s Tech», istruzioni contesto ed esclusioni proposte .copilotignore (avviso: non controllo ufficiale GitHub), solo sezione gestita con marcatori, backup prima. Selezione profilo e cambio modello restano tuoi se Copilot non li automatizza.`,
+    { modal: true }, 'Applica con backup');
+  if (confirm !== 'Applica con backup') return;
+  const result = applyRouterPlan(root, plan);
+  await context.globalState.update(ROUTER_BACKUP_KEY, result.backupDir);
+  creditsDb?.logRouterApplication(preset, result.backupDir, 'apply', null, providerMode() === 'ollama' || providerForMode(currentChat(context).current.provider) === 'ollama' ? 'ollama' : 'copilot');
+  vscode.window.showInformationMessage(`Copilot Credits: Router 60s Tech applicato (${result.written.join(', ')}). Backup: ${result.backupDir}. In Copilot Chat seleziona agente «Router 60s Tech».`);
+}
+
+async function routerRestoreDefaultCommand(context: vscode.ExtensionContext): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders;
+  if (!folders?.length) { vscode.window.showWarningMessage('Copilot Credits: apri una cartella workspace per ripristinare il Router 60s Tech predefinito.'); return; }
+  const root = folders[0].uri.fsPath;
+  const plan = buildDefaultRouterPlan(context.extensionPath);
+  const diff = previewRouterDiff(root, plan);
+  const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: diff });
+  await vscode.window.showTextDocument(doc, { preview: true });
+  const confirm = await vscode.window.showWarningMessage(
+    `Ripristinare Router 60s Tech predefinito/originale di installazione (template v${plan.templateVersion})? Backup della versione corrente prima, ripristina solo le sezioni gestite, preserva modifiche utente fuori dai marcatori. Annullabile con rollback router.`,
+    { modal: true }, 'Ripristina con backup');
+  if (confirm !== 'Ripristina con backup') return;
+  const result = applyRouterPlan(root, plan);
+  await context.globalState.update(ROUTER_BACKUP_KEY, result.backupDir);
+  creditsDb?.logRouterApplication(plan.preset, result.backupDir, 'restore-default', plan.templateVersion ?? null);
+  vscode.window.showInformationMessage(`Copilot Credits: Router 60s Tech predefinito ripristinato (${result.written.join(', ')}). Backup versione corrente: ${result.backupDir}. Per annullare: «Copilot Credits: rollback piano router».`);
+}
+
+async function routerRollbackCommand(context: vscode.ExtensionContext): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders;
+  const backupDir = context.globalState.get<string | null>(ROUTER_BACKUP_KEY, null);
+  if (!folders?.length || !backupDir || !fs.existsSync(backupDir)) {
+    vscode.window.showWarningMessage('Copilot Credits: nessun backup router noto per rollback.');
+    return;
+  }
+  const confirm = await vscode.window.showWarningMessage(`Rollback Piano di router 60s Tech da backup ${backupDir}?`, { modal: true }, 'Rollback');
+  if (confirm !== 'Rollback') return;
+  const restored = rollbackRouterPlan(folders[0].uri.fsPath, backupDir);
+  creditsDb?.logRouterApplication(cfg().get<string>('routerPreset', 'Bilanciato'), backupDir, 'rollback');
+  vscode.window.showInformationMessage(`Copilot Credits: rollback router completato (${restored.join(', ')}).`);
+}
+
+async function importCsv(context: vscode.ExtensionContext): Promise<void> {
+  const picked = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { CSV: ['csv'] }, title: 'Report usage GitHub (CSV)' });
+  if (!picked?.length) return;
+  const bytes = await vscode.workspace.fs.readFile(picked[0]);
+  const csvText = Buffer.from(bytes).toString('utf8');
+  const { rows, warnings } = parseUsageCsv(csvText, classifyOptions(context));
+  if (!rows.length) {
+    vscode.window.showErrorMessage(`Copilot Credits: ${warnings.join(' ')}`);
+    return;
+  }
+  const breakdown = breakdownFromRows(rows, 'CSV report usage GitHub importato manualmente');
+  await context.globalState.update(BREAKDOWN_KEY, breakdown);
+  const backfilled = mergeDays(context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []), backfillDays(rows));
+  await context.globalState.update(HISTORY_DAYS_KEY, backfilled);
+  const dbImport = creditsDb?.importBreakdown(rows, csvText);
+  if (dbImport && !dbImport.imported) vscode.window.showInformationMessage('Copilot Credits: CSV gia importato in precedenza (dedup su hash file), nessuna duplicazione.');
+  vscode.window.showInformationMessage(`Copilot Credits: importate ${rows.length} righe, ${breakdown.total.toFixed(1)} crediti.${warnings.length ? ' ' + warnings.join(' ') : ''}`);
+  openDashboard(context, 'models');
+}
+
+async function setPlan(): Promise<void> {
+  const plans = ['free', 'pro', 'proPlus', 'max', 'business', 'enterprise', 'legacyPro', 'legacyProPlus'];
+  const picked = await vscode.window.showQuickPick(plans, { title: 'Piano GitHub Copilot' });
+  if (!picked) return;
+  await cfg().update('plan', picked, vscode.ConfigurationTarget.Global);
+  vscode.window.showInformationMessage(`Copilot Credits: piano impostato su ${picked}. L'entitlement dell'endpoint quota ha comunque precedenza.`);
+}
+
+
+async function quickMenu(context: vscode.ExtensionContext): Promise<void> {
+  const picked = await vscode.window.showQuickPick([
+    { label: '$(graph) Dashboard dettaglio e storico', id: 'dash' },
+    { label: '$(robot) Modelli e task (finestra dedicata)', id: 'models' },
+    { label: '$(keyboard) Autocompletamento (sezione dedicata)', id: 'completions' },
+    { label: '🦙 Ollama dettaglio cloud/locale', id: 'ollama' },
+    { label: '🔀 Provider Copilot/Ollama/Entrambi', id: 'provider' },
+    { label: '🔽 Provider chat corrente (dropdown QuickPick)', id: 'currentProvider' },
+    { label: '⌨ Provider autocompletamento (dropdown separato)', id: 'completionsProvider' },
+    { label: '$(key) API key Ollama SecretStorage', id: 'ollamaKey' },
+    { label: '$(settings-gear) Impostazioni guidate', id: 'settings' },
+    { label: '$(calendar) Calendario festività/ferie/permessi', id: 'calendar' },
+    { label: '$(gear) Settings VS Code (estensione)', id: 'vssettings' },
+    { label: '$(refresh) Aggiorna quota', id: 'refresh' },
+    { label: '$(cloud-upload) Importa CSV usage / backfill storico', id: 'csv' },
+    { label: '$(tag) Imposta categoria sessione', id: 'sessionCategory' },
+    { label: '$(edit) Correggi categoria task', id: 'correctCategory' },
+    { label: '$(unlock) Sblocca guardrail', id: 'unlock' },
+    { label: '$(split-horizontal) Piano router 60s Tech', id: 'router' },
+    { label: '$(discard) Ripristina Router 60s Tech predefinito', id: 'routerRestoreDefault' },
+    { label: '$(cloud-download) Esporta storico CSV', id: 'export' },
+  ], { title: 'Copilot Credits' });
+  if (!picked) return;
+  if (picked.id === 'dash') openDashboard(context);
+  else if (picked.id === 'models') openDashboard(context, 'models');
+  else if (picked.id === 'completions') openDashboard(context, 'completions');
+  else if (picked.id === 'ollama') openDashboard(context, 'ollama');
+  else if (picked.id === 'provider') await setProviderCommand(context);
+  else if (picked.id === 'currentProvider') await selectCurrentChatProviderCommand(context);
+  else if (picked.id === 'completionsProvider') await selectCompletionsProviderCommand(context);
+  else if (picked.id === 'ollamaKey') await setOllamaApiKeyCommand(context);
+  else if (picked.id === 'settings') await guidedSettings(context);
+  else if (picked.id === 'context') {
+    const contextPreset = await vscode.window.showQuickPick(['Risparmio', 'Bilanciato', 'Qualità'], { title: 'Preset contesto chat: limiti file/righe/token, riassunto, compaction' });
+    if (contextPreset) await cfg().update('contextPreset', contextPreset, vscode.ConfigurationTarget.Global);
+    const exclusions = await vscode.window.showQuickPick(['Proponi esclusioni .copilotignore con diff (avviso non ufficiale)', 'Non proporre .copilotignore'], { title: 'Esclusioni file grandi/binari/generati' });
+    if (exclusions) await cfg().update('contextExclusionsEnabled', exclusions.startsWith('Proponi'), vscode.ConfigurationTarget.Global);
+    const apply = await vscode.window.showInformationMessage('Copilot Credits: preset contesto salvato. Applicarlo al Router 60s Tech con anteprima diff, conferma e backup?', 'Applica router');
+    if (apply === 'Applica router') await routerPlanCommand(context);
+  }
+  else if (picked.id === 'routerRestoreDefault') await routerRestoreDefaultCommand(context);
+  else if (picked.id === 'calendar') openCalendar(context);
+  else if (picked.id === 'vssettings') await vscode.commands.executeCommand('workbench.action.openSettings', 'copilotCredits');
+  else if (picked.id === 'refresh') await refresh(context, true);
+  else if (picked.id === 'csv') await importCsv(context);
+  else if (picked.id === 'sessionCategory') await setSessionCategory(context);
+  else if (picked.id === 'correctCategory') await correctCategory(context);
+  else if (picked.id === 'unlock') await unlockGuardrailCommand(context);
+  else if (picked.id === 'router') await routerPlanCommand(context);
+  else if (picked.id === 'routerRestoreDefault') await routerRestoreDefaultCommand(context);
+  else if (picked.id === 'export') await exportHistory(context);
+}
+
+async function guidedSettings(context: vscode.ExtensionContext): Promise<void> {
+  const picked = await vscode.window.showQuickPick([
+    { label: 'Provider Copilot/Ollama/Entrambi', id: 'provider' },
+    { label: 'Piano Copilot', id: 'plan' },
+    { label: 'Piano Ollama Pro/Max/Pay as you go/locale + API key', id: 'ollamaPlan' },
+    { label: 'Provider/modello chat corrente (dropdown QuickPick)', id: 'currentProvider' },
+    { label: 'Giorni lavorativi (lun-ven / lun-sab / tutti)', id: 'workdays' },
+    { label: 'Calendario mese corrente: festività/ferie/permessi', id: 'calendar' },
+    { label: 'Orario lavoro inizio/fine e pausa', id: 'schedule' },
+    { label: 'Aggiungi festivita (YYYY-MM-DD)', id: 'holiday' },
+    { label: 'Data inizio periodo/acquisto (periodo parziale)', id: 'periodStart' },
+    { label: 'Soglie cerchio arancione/rosso % (default 85/95)', id: 'thresholds' },
+    { label: 'Refresh automatico (minuti)', id: 'refresh' },
+    { label: 'Config remota limiti piani on/off', id: 'remote' },
+    { label: 'Ottimizzazione contesto chat: preset ed esclusioni', id: 'context' },
+    { label: 'Ripristina Router 60s Tech predefinito', id: 'routerRestoreDefault' },
+    { label: 'Apri Settings VS Code complete', id: 'all' },
+  ], { title: 'Impostazioni guidate Copilot Credits' });
+  if (!picked) return;
+  if (picked.id === 'schedule') {
+    const askTime = async (prompt: string, key: string, allowEmpty = false) => {
+      const value = await vscode.window.showInputBox({ prompt, value: cfg().get<string>(key, ''), validateInput: (v) => (allowEmpty && v.trim() === '') || /^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim()) ? null : 'Formato HH:MM' });
+      if (value !== undefined) await cfg().update(key, value.trim(), vscode.ConfigurationTarget.Global);
+      return value;
+    };
+    await askTime('Inizio lavoro HH:MM (default dichiarato 09:00)', 'workStartTime');
+    await askTime('Fine lavoro HH:MM, dopo inizio (default dichiarato 18:00)', 'workEndTime');
+    await askTime('Inizio pausa HH:MM, vuoto = nessuna pausa', 'lunchStartTime', true);
+    await askTime('Fine pausa HH:MM, vuoto = nessuna pausa', 'lunchEndTime', true);
+    const schedule = resolveWorkSchedule(scheduleSettings());
+    if (!schedule.valid) vscode.window.showWarningMessage('Copilot Credits: orario invalido, fine deve essere dopo inizio e pausa dentro orario. Usati default dichiarati finche non correggi.');
+    else vscode.window.showInformationMessage(`Copilot Credits: orario ${schedule.label}; ore giornata derivata ${schedule.derivedHours}h${cfg().get<number>('workdayHours', 0) > 0 ? `, override dichiarato ${cfg().get<number>('workdayHours', 0)}h` : ''}.`);
+  }
+  else if (picked.id === 'routerRestoreDefault') await routerRestoreDefaultCommand(context);
+  else if (picked.id === 'calendar') openCalendar(context);
+  else if (picked.id === 'provider') await setProviderCommand(context);
+  else if (picked.id === 'currentProvider') await selectCurrentChatProviderCommand(context);
+  else if (picked.id === 'ollamaPlan') {
+    const plan = await vscode.window.showQuickPick([
+      { label: 'Pro — 20$/mese o 200$/anno, 60$ crediti/mese', id: 'pro' },
+      { label: 'Max — 100$/mese, 300$ crediti/mese', id: 'max' },
+      { label: 'Pay as you go — 0$, a token', id: 'payAsYouGo' },
+      { label: 'Locale — illimitato', id: 'local' },
+      { label: 'Legacy — limiti sessione/settimana', id: 'legacy' },
+    ], { title: 'Piano Ollama' });
+    if (plan) await cfg().update('ollamaPlan', plan.id, vscode.ConfigurationTarget.Global);
+    if (plan && plan.id !== 'local') {
+      const keyChoice = await vscode.window.showQuickPick(['Imposta API key Ollama in SecretStorage', 'Salta'], { title: 'API key Ollama' });
+      if (keyChoice?.startsWith('Imposta')) await setOllamaApiKeyCommand(context);
+    }
+    await refresh(context, true);
+  }
+  else if (picked.id === 'plan') await setPlan();
+  else if (picked.id === 'workdays') {
+    const choice = await vscode.window.showQuickPick(['Lun-Ven', 'Lun-Sab', 'Tutti i giorni'], { title: 'Giorni lavorativi' });
+    if (choice) await cfg().update('workdays', choice === 'Lun-Ven' ? [1,2,3,4,5] : choice === 'Lun-Sab' ? [1,2,3,4,5,6] : [1,2,3,4,5,6,7], vscode.ConfigurationTarget.Global);
+  } else if (picked.id === 'holiday') {
+    const value = await vscode.window.showInputBox({ prompt: 'Festivita YYYY-MM-DD', validateInput: (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) ? null : 'Formato YYYY-MM-DD' });
+    if (value) await cfg().update('holidays', [...cfg().get<string[]>('holidays', []), value], vscode.ConfigurationTarget.Global);
+  } else if (picked.id === 'periodStart') {
+    const value = await vscode.window.showInputBox({
+      prompt: 'Data acquisto/inizio periodo YYYY-MM-DD (es. 2027-01-10, reset 1 feb): crediti divisi sulle sole giornate fino al reset. Vuoto = mese pieno.',
+      value: cfg().get<string>('periodStartDate', ''),
+      validateInput: (v) => v.trim() === '' || /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? null : 'Formato YYYY-MM-DD o vuoto',
+    });
+    if (value !== undefined) await cfg().update('periodStartDate', value.trim(), vscode.ConfigurationTarget.Global);
+  } else if (picked.id === 'thresholds') {
+    const value = await vscode.window.showInputBox({
+      prompt: 'Soglie cerchio arancione,rosso in % (es. 85,95). Arancione sopra la prima, rosso sopra la seconda.',
+      validateInput: (v) => {
+        const parts = v.split(',').map((s) => Number(s.trim()));
+        return parts.length === 2 && parts.every((n) => Number.isFinite(n) && n > 0) && parts[1] > parts[0]
+          ? null
+          : 'Inserisci due numeri con soglia rossa maggiore di quella arancione, es. 85,95.';
+      },
+    });
+    const parts = (value ?? '').split(',').map((s) => Number(s.trim()));
+    if (parts.length === 2 && parts.every((n) => Number.isFinite(n) && n > 0) && parts[1] > parts[0]) {
+      await cfg().update('warnAtPercent', parts[0], vscode.ConfigurationTarget.Global);
+      await cfg().update('alertAtPercent', parts[1], vscode.ConfigurationTarget.Global);
+    } else if (value !== undefined) {
+      vscode.window.showWarningMessage('Copilot Credits: soglie non salvate. La soglia rossa deve essere maggiore di quella arancione (default 85,95).');
+    }
+  } else if (picked.id === 'refresh') {
+    const value = await vscode.window.showInputBox({ prompt: 'Minuti tra refresh automatici' });
+    const n = Number(value);
+    if (n >= 1) await cfg().update('refreshMinutes', n, vscode.ConfigurationTarget.Global);
+  } else if (picked.id === 'remote') {
+    const choice = await vscode.window.showQuickPick(['Attiva (plans.json dal repo)', 'Disattiva (offline/privacy)'], { title: 'Config remota limiti' });
+    if (choice) await cfg().update('remotePlansEnabled', choice.startsWith('Attiva'), vscode.ConfigurationTarget.Global);
+  } else if (picked.id === 'all') {
+    await vscode.commands.executeCommand('workbench.action.openSettings', 'copilotCredits');
+  }
+  updateStatusBar(context);
+}
+
+async function setSessionCategory(context: vscode.ExtensionContext): Promise<void> {
+  const categories = normalizeTaskCategories(cfg().get<string[]>('taskCategories', [...DEFAULT_TASK_CATEGORIES]));
+  const picked = await vscode.window.showQuickPick(categories, { title: 'Categoria task sessione corrente (tag manuale prioritario)' });
+  if (!picked) return;
+  await context.globalState.update(SESSION_CATEGORY_KEY, picked);
+  vscode.window.showInformationMessage(`Copilot Credits: sessione taggata ${picked}. Il tag manuale ha priorita' su CSV ed euristica nei prossimi import/classificazioni.`);
+}
+
+async function correctCategory(context: vscode.ExtensionContext): Promise<void> {
+  const key = await vscode.window.showInputBox({
+    prompt: 'Chiave da correggere: titolo sessione, task grezzo CSV (es. code review) o categoria attuale',
+    placeHolder: 'code review',
+  });
+  if (!key) return;
+  const categories = normalizeTaskCategories(cfg().get<string[]>('taskCategories', [...DEFAULT_TASK_CATEGORIES]));
+  const picked = await vscode.window.showQuickPick(categories, { title: `Categoria corretta per «${key}»` });
+  if (!picked) return;
+  const manualTags = { ...cfg().get<Record<string, string>>('taskCategoryManualTags', {}), [key]: picked };
+  await cfg().update('taskCategoryManualTags', manualTags, vscode.ConfigurationTarget.Global);
+  creditsDb?.saveCategoryCorrection(key, picked);
+  vscode.window.showInformationMessage(`Copilot Credits: «${key}» sara' classificato ${picked} (tag manuale prioritario). Reimporta il CSV per ricalcolare il breakdown gia' importato.`);
+}
+
+async function exportHistory(context: vscode.ExtensionContext): Promise<void> {
+  const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
+  const days = mergeDays(aggregateDays(snaps), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []));
+  const target = await vscode.window.showSaveDialog({ filters: { CSV: ['csv'] }, defaultUri: vscode.Uri.file('copilot-credits-storico.csv') });
+  if (!target) return;
+  await vscode.workspace.fs.writeFile(target, Buffer.from(historyToCsv(days), 'utf8'));
+  vscode.window.showInformationMessage(`Copilot Credits: storico esportato (${days.length} giorni).`);
+}
+
+async function setProviderCommand(context: vscode.ExtensionContext): Promise<void> {
+  const picked = await vscode.window.showQuickPick([
+    { label: '$(copilot) Copilot', id: 'copilot' as ProviderMode, description: providerMode() === 'copilot' ? '✓ corrente' : '' },
+    { label: '🦙 Ollama cloud/locale', id: 'ollama' as ProviderMode, description: providerMode() === 'ollama' ? '✓ corrente' : '' },
+    { label: '🤖+🦙 Entrambi', id: 'both' as ProviderMode, description: providerMode() === 'both' ? '✓ corrente' : 'icone separate' },
+  ], { title: 'Provider monitorato' });
+  if (!picked) return;
+  await cfg().update('provider', picked.id, vscode.ConfigurationTarget.Global);
+  await refresh(context, true);
+}
+
+async function setOllamaApiKeyCommand(context: vscode.ExtensionContext): Promise<void> {
+  const key = await vscode.window.showInputBox({
+    prompt: 'API key Ollama: salvata solo in VS Code SecretStorage, mai settings/log/SQLite',
+    password: true, ignoreFocusOut: true,
+    validateInput: (v) => v.trim().length >= 8 ? null : 'API key troppo corta',
+  });
+  if (!key) return;
+  await context.secrets.store(OLLAMA_SECRET_KEY, key.trim());
+  vscode.window.showInformationMessage('Copilot Credits: API key Ollama salvata in SecretStorage VS Code.');
+  await refreshOllama(context, true);
+  updateStatusBar(context);
+}
+
+async function selectCurrentChatProviderCommand(context: vscode.ExtensionContext): Promise<void> {
+  // VS Code status bar non ha dropdown nativo: QuickPick ancorato al comando.
+  const tab = activeChatTab();
+  const { current, note } = currentChat(context);
+  const check = (provider: ChatProvider | 'auto') => {
+    if (provider === 'auto') return current.source === 'chat-participant' || current.source === 'inferred-settings' || current.source === 'inferred-last-model' ? '✓ ' : '';
+    return current.provider === provider ? '✓ ' : '';
+  };
+  type Item = vscode.QuickPickItem & { id: string; provider?: ChatProvider; model?: string };
+  const items: Item[] = [
+    { label: `${check('copilot')}🤖 Copilot`, id: 'copilot', provider: 'copilot', model: cfg().get<string>('routerEconomyModel', 'Copilot'), description: tab?.isChatLike ? `associa chat «${tab.label}»` : 'selezione manuale' },
+    { label: `${check('ollama-cloud')}🦙☁ Ollama Pro/cloud`, id: 'ollama-cloud', provider: 'ollama-cloud', model: cfg().get<string>('ollamaRouterEconomyModel', 'glm-5.3-flash:cloud'), description: tab?.isChatLike ? `associa chat «${tab.label}»` : 'selezione manuale' },
+    { label: `${check('ollama-local')}🦙💻 Ollama locale`, id: 'ollama-local', provider: 'ollama-local', model: lastOllama?.localModels[0] ?? 'modello locale', description: 'illimitato, statistiche dichiarate' },
+    { label: `${check('auto')}🔄 Automatico chat corrente`, id: 'auto', description: 'participant/inferenza dichiarata, rimuove manuale' },
+    { label: '🔎 Scegli modello disponibile VS Code…', id: 'models', description: 'elenco selectChatModels, non prova selezione picker' },
+  ];
+  const picked = await vscode.window.showQuickPick(items, {
+    title: `Provider chat corrente — ${formatCurrentProvider(current)} (${note})`,
+    placeHolder: 'Dropdown QuickPick: VS Code status bar non ha dropdown nativo',
+  });
+  if (!picked) return;
+  if (picked.id === 'auto') {
+    await context.globalState.update(CURRENT_CHAT_MANUAL_KEY, null);
+    await cfg().update('currentChatModelManual', '', vscode.ConfigurationTarget.Global);
+    if (tab?.isChatLike) {
+      const map = { ...context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}) };
+      delete map[tab.key];
+      await context.globalState.update(SESSION_PROVIDER_MAP_KEY, map);
+    }
+    updateStatusBar(context);
+    return;
+  }
+  if (picked.id === 'models') {
+    // Azione utente: selectChatModels elenca disponibili, non selezionato picker.
+    const models = await vscode.lm.selectChatModels({});
+    if (!models.length) { vscode.window.showWarningMessage('Copilot Credits: nessun modello disponibile da selectChatModels.'); return; }
+    const modelPick = await vscode.window.showQuickPick(models.map((m) => ({
+      label: `${mapModelToProvider({ vendor: m.vendor, family: m.family, id: m.id, name: m.name, localModels: lastOllama?.localModels ?? [] }) === current.provider && m.name === current.model ? '✓ ' : ''}${m.name}`,
+      description: `${m.vendor} · ${m.family} · ${m.id}`,
+      model: m,
+    })), { title: 'Modello chat corrente dichiarato manualmente (elenco disponibili VS Code)' });
+    if (!modelPick) return;
+    const m = modelPick.model;
+    const selected: CurrentChatModel = {
+      provider: mapModelToProvider({ vendor: m.vendor, family: m.family, id: m.id, name: m.name, localModels: lastOllama?.localModels ?? [] }),
+      model: m.name, vendor: m.vendor, family: m.family, source: 'manual', updatedAt: new Date().toISOString(),
+    };
+    await saveCurrentChatSelection(context, selected, tab);
+    return;
+  }
+  if (picked.provider) {
+    const selected: CurrentChatModel = { provider: picked.provider, model: picked.model ?? providerLabel(picked.provider), source: 'manual', updatedAt: new Date().toISOString() };
+    await saveCurrentChatSelection(context, selected, tab);
+  }
+}
+
+async function saveCurrentChatSelection(context: vscode.ExtensionContext, selected: CurrentChatModel, tab = activeChatTab()): Promise<void> {
+  await context.globalState.update(CURRENT_CHAT_MANUAL_KEY, selected);
+  await context.globalState.update(CURRENT_CHAT_LAST_KEY, selected);
+  if (tab?.isChatLike) {
+    const map = associateSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab, selected);
+    await context.globalState.update(SESSION_PROVIDER_MAP_KEY, map);
+  }
+  if (selected.provider === 'ollama-cloud') await cfg().update('ollamaPlan', cfg().get<string>('ollamaPlan', 'pro') === 'local' ? 'pro' : cfg().get<string>('ollamaPlan', 'pro'), vscode.ConfigurationTarget.Global);
+  if (selected.provider === 'ollama-local') await cfg().update('ollamaPlan', 'local', vscode.ConfigurationTarget.Global);
+  updateStatusBar(context);
+  vscode.window.showInformationMessage(`Copilot Credits: chat corrente ${formatCurrentProvider(selected)}${tab?.isChatLike ? ` associata a «${tab.label}»` : ''}.`);
+}
+
+
+async function selectCompletionsProviderCommand(context: vscode.ExtensionContext): Promise<void> {
+  const current = completionsProvider(context);
+  const scope = cfg().get<string>('completionsScope', 'global');
+  type Item = vscode.QuickPickItem & { id: CompletionsProvider | 'scope-global' | 'scope-workspace' | 'detail' };
+  const check = (provider: CompletionsProvider) => current === provider ? '✓ ' : '';
+  const picked = await vscode.window.showQuickPick<Item>([
+    { label: `${check('copilot')}⌨ Copilot ${planDisplayNameForStatus(cfg().get<string>('plan', 'pro'))}`, id: 'copilot', description: 'completions Copilot, separato da AI chat' },
+    { label: `${check('ollama-cloud')}⌨ Ollama cloud ${ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro'))}`, id: 'ollama-cloud', description: 'budget crediti Ollama, API non separa completions' },
+    { label: `${check('ollama-local')}⌨ Ollama locale ∞`, id: 'ollama-local', description: 'illimitato, statistiche dichiarate' },
+    { label: `${check('none')}⌨ Nessuno`, id: 'none' },
+    { label: `${scope === 'global' ? '✓ ' : ''}🌐 Ambito globale`, id: 'scope-global' },
+    { label: `${scope === 'workspace' ? '✓ ' : ''}🗂 Ambito workspace`, id: 'scope-workspace', description: 'scelta salvata per workspace corrente' },
+    { label: '📊 Dettaglio autocompletamento', id: 'detail' },
+  ], { title: `Provider autocompletamento — ${completionsProviderLabel(current)} (${scope})`, placeHolder: 'Dropdown QuickPick separato da AI chat; VS Code status bar non ha dropdown nativo' });
+  if (!picked) return;
+  if (picked.id === 'detail') { openDashboard(context, 'completions'); return; }
+  if (picked.id === 'scope-global' || picked.id === 'scope-workspace') {
+    await cfg().update('completionsScope', picked.id === 'scope-global' ? 'global' : 'workspace', vscode.ConfigurationTarget.Global);
+    if (picked.id === 'scope-workspace') await context.workspaceState.update('copilotCredits.completionsProviderWorkspace', current);
+    updateStatusBar(context);
+    return;
+  }
+  const provider = picked.id as CompletionsProvider;
+  if (scope === 'workspace') await context.workspaceState.update('copilotCredits.completionsProviderWorkspace', provider);
+  else await cfg().update('completionsProvider', provider, vscode.ConfigurationTarget.Global);
+  updateStatusBar(context);
+  vscode.window.showInformationMessage(`Copilot Credits: autocompletamento ${completionsProviderLabel(provider)} (${scope}), separato da AI chat.`);
+}
+
+
+export function activate(context: vscode.ExtensionContext): void {
+  statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusBar.command = 'copilotCredits.openModels';
+  completionsStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+  completionsStatusBar.command = 'copilotCredits.openCompletions';
+  ollamaStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
+  ollamaStatusBar.command = 'copilotCredits.openOllama';
+  currentProviderStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101);
+  currentProviderStatusBar.command = 'copilotCredits.selectCurrentChatProvider';
+  context.subscriptions.push(statusBar, completionsStatusBar, ollamaStatusBar, currentProviderStatusBar);
+  context.subscriptions.push(
+    vscode.commands.registerCommand('copilotCredits.refresh', () => refresh(context, true)),
+    vscode.commands.registerCommand('copilotCredits.openDashboard', () => openDashboard(context)),
+    vscode.commands.registerCommand('copilotCredits.openOllama', () => openDashboard(context, 'ollama')),
+    vscode.commands.registerCommand('copilotCredits.setProvider', () => setProviderCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.setOllamaApiKey', () => setOllamaApiKeyCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.clearOllamaApiKey', async () => { await context.secrets.delete(OLLAMA_SECRET_KEY); vscode.window.showInformationMessage('Copilot Credits: API key Ollama rimossa da SecretStorage.'); await refreshOllama(context, true); updateStatusBar(context); }),
+    vscode.commands.registerCommand('copilotCredits.selectCurrentChatProvider', () => selectCurrentChatProviderCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.associateChatProvider', () => selectCurrentChatProviderCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.selectCompletionsProvider', () => selectCompletionsProviderCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.openModels', () => openDashboard(context, 'models')),
+    vscode.commands.registerCommand('copilotCredits.openCompletions', () => openDashboard(context, 'completions')),
+    vscode.commands.registerCommand('copilotCredits.importCsv', () => importCsv(context)),
+    vscode.commands.registerCommand('copilotCredits.setPlan', () => setPlan()),
+    vscode.commands.registerCommand('copilotCredits.quickMenu', () => quickMenu(context)),
+    vscode.commands.registerCommand('copilotCredits.openSettings', () => guidedSettings(context)),
+    vscode.commands.registerCommand('copilotCredits.openCalendar', () => openCalendar(context)),
+    vscode.commands.registerCommand('copilotCredits.exportHistory', () => exportHistory(context)),
+    vscode.commands.registerCommand('copilotCredits.setSessionCategory', () => setSessionCategory(context)),
+    vscode.commands.registerCommand('copilotCredits.correctCategory', () => correctCategory(context)),
+    vscode.commands.registerCommand('copilotCredits.unlockGuardrail', () => unlockGuardrailCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.routerPlan', () => routerPlanCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.routerRollback', () => routerRollbackCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.routerRestoreDefault', () => routerRestoreDefaultCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.openDataFolder', async () => {
+      await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(dbFilePath));
+    }),
+    vscode.commands.registerCommand('copilotCredits.clearHistory', async () => {
+      const confirm = await vscode.window.showWarningMessage('Cancellare tutto lo storico locale Copilot Credits (SQLite e snapshot)?', { modal: true }, 'Cancella');
+      if (confirm !== 'Cancella') return;
+      creditsDb?.clearHistory();
+      await context.globalState.update(SNAP_KEY, []);
+      await context.globalState.update(HISTORY_DAYS_KEY, []);
+      await context.globalState.update(OLLAMA_BREAKDOWN_KEY, null);
+      vscode.window.showInformationMessage('Copilot Credits: storico cancellato.');
+    }),
+    vscode.commands.registerCommand('copilotCredits.exportJson', async () => {
+      if (!creditsDb) { vscode.window.showWarningMessage('Copilot Credits: database non disponibile.'); return; }
+      const target = await vscode.window.showSaveDialog({ filters: { JSON: ['json'] }, defaultUri: vscode.Uri.file('copilot-credits-storico.json') });
+      if (target) await vscode.workspace.fs.writeFile(target, Buffer.from(creditsDb.exportJson(), 'utf8'));
+    }),
+    vscode.window.onDidChangeActiveTextEditor(() => updateStatusBar(context)),
+    vscode.window.tabGroups.onDidChangeTabs(() => updateStatusBar(context)),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => updateStatusBar(context)),
+    vscode.chat.createChatParticipant('copilot-credits.router60stech', async (request, _chatContext, stream) => {
+      const model = request.model;
+      const selected: CurrentChatModel = {
+        provider: mapModelToProvider({ vendor: model.vendor, family: model.family, id: model.id, name: model.name, localModels: lastOllama?.localModels ?? [] }),
+        model: model.name, vendor: model.vendor, family: model.family, source: 'chat-participant', updatedAt: new Date().toISOString(),
+      };
+      await context.globalState.update(CURRENT_CHAT_PARTICIPANT_KEY, selected);
+      await context.globalState.update(CURRENT_CHAT_LAST_KEY, selected);
+      const tab = activeChatTab();
+      if (tab?.isChatLike && selected.provider !== 'unknown') {
+        await context.globalState.update(SESSION_PROVIDER_MAP_KEY, associateSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab, selected));
+      }
+      updateStatusBar(context);
+      stream.markdown(`**Router 60s Tech** — provider rilevato da questa richiesta: **${formatCurrentProvider(selected)}** (${model.vendor}/${model.family}).\n\nClassifica task Planning/Ricerche/Programmazione/Debug/Progettazione, modello economico default, premium solo escalation, contesto minimo, stop/conferma oltre 85/95/110%. Status bar aggiornata per questa chat quando identificabile; API VS Code non espone modello picker della chat generica.`);
+      return {};
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('copilotCredits')) { scheduleTimer(context); updateStatusBar(context); }
+    })
+  );
+  dbFilePath = path.join(context.globalStorageUri.fsPath, 'copilot-credits-monitor.sqlite');
+  CreditsDb.open(dbFilePath).then((db) => {
+    creditsDb = db;
+    db.compact(new Date(), cfg().get<number>('keepDailyMonths', 0), cfg().get<number>('rawSnapshotDays', 7));
+  }).catch(() => { creditsDb = null; });
+  const cached = context.globalState.get<QuotaResult | null>(LAST_QUOTA_KEY, null);
+  if (cached) lastQuota = { ...cached, stale: true };
+  const cachedOllama = context.globalState.get<OllamaResult | null>(LAST_OLLAMA_KEY, null);
+  if (cachedOllama) lastOllama = { ...cachedOllama, stale: true };
+  updateStatusBar(context);
+  remotePlans = context.globalState.get<PlansConfig | null>(REMOTE_PLANS_KEY, null);
+  void refresh(context);
+  void maybeFetchRemotePlans(context);
+  scheduleTimer(context);
+}
+
+function scheduleTimer(context: vscode.ExtensionContext): void {
+  if (timer) clearInterval(timer);
+  const minutes = Math.max(1, cfg().get<number>('refreshMinutes', 15));
+  timer = setInterval(() => void refresh(context), minutes * 60000);
+}
+
+export function deactivate(): void {
+  if (timer) clearInterval(timer);
+}

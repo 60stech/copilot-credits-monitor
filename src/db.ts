@@ -1,0 +1,378 @@
+// Database SQLite locale nella globalStorageUri dell'estensione.
+// Scelta: sql.js (SQLite compilato WASM) con persistenza su file.
+// Perche': nessuna build nativa fragile sul PC utente (better-sqlite3 richiede
+// binari per piattaforma/Electron), node:sqlite non e' garantito nel runtime
+// Electron di VS Code target. Contro: salvataggio esplicito del file a ogni
+// scrittura, accettabile per volumi piccoli (snapshot periodici).
+// Nessun token, prompt o contenuto codice nel DB. Account solo come hash.
+
+import initSqlJs, { Database } from 'sql.js';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as crypto from 'crypto';
+
+export const SCHEMA_VERSION = 9;
+
+const MIGRATIONS: string[] = [`
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp TEXT NOT NULL, account_hash TEXT, plan TEXT, quota_type TEXT NOT NULL,
+  used REAL, remaining REAL, entitlement REAL, percent_used REAL,
+  reset_date TEXT, source TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_ts_type ON snapshots(timestamp, quota_type);
+CREATE TABLE IF NOT EXISTS daily_usage (
+  date TEXT NOT NULL, quota_type TEXT NOT NULL,
+  used_delta REAL NOT NULL DEFAULT 0, completions_delta REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (date, quota_type)
+);
+CREATE TABLE IF NOT EXISTS monthly_usage (
+  month TEXT NOT NULL, quota_type TEXT NOT NULL,
+  used_total REAL NOT NULL DEFAULT 0, completions_total REAL NOT NULL DEFAULT 0,
+  workdays INTEGER, budget_total REAL, over_budget_days INTEGER,
+  PRIMARY KEY (month, quota_type)
+);
+CREATE TABLE IF NOT EXISTS breakdown (
+  date TEXT, month TEXT, model TEXT, task TEXT, credits REAL,
+  requests INTEGER, tokens_in INTEGER, tokens_out INTEGER, tokens_cache INTEGER,
+  source TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_breakdown_month ON breakdown(month);
+CREATE TABLE IF NOT EXISTS monthly_breakdown (
+  month TEXT NOT NULL, model TEXT, task TEXT, credits REAL,
+  requests INTEGER, tokens INTEGER, source TEXT
+);
+CREATE TABLE IF NOT EXISTS imports (
+  file_hash TEXT PRIMARY KEY, imported_at TEXT NOT NULL, rows INTEGER
+);
+CREATE TABLE IF NOT EXISTS plans_cache (
+  id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT, etag TEXT, fetched_at TEXT
+);
+`,
+// v2: categorie task trasparenti. task resta per compatibilita', task_category
+// e' la categoria finale, classification_source dice perche'.
+`
+ALTER TABLE breakdown ADD COLUMN task_category TEXT;
+ALTER TABLE breakdown ADD COLUMN classification_source TEXT;
+ALTER TABLE monthly_breakdown ADD COLUMN task_category TEXT;
+ALTER TABLE monthly_breakdown ADD COLUMN classification_source TEXT;
+CREATE TABLE IF NOT EXISTS category_corrections (
+  key_hash TEXT PRIMARY KEY, category TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_breakdown_category ON breakdown(task_category);
+CREATE INDEX IF NOT EXISTS idx_monthly_breakdown_category ON monthly_breakdown(task_category);
+`,
+`
+CREATE TABLE IF NOT EXISTS guardrail_unlocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL, unlocked_at TEXT NOT NULL,
+  threshold_percent REAL NOT NULL, today_percent REAL
+);
+CREATE TABLE IF NOT EXISTS router_applications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  applied_at TEXT NOT NULL, preset TEXT NOT NULL, backup_dir TEXT NOT NULL
+);
+`, `
+CREATE TABLE IF NOT EXISTS day_marks (
+  date TEXT PRIMARY KEY, day_type TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+`, `
+CREATE TABLE IF NOT EXISTS day_mark_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL, before_type TEXT, after_type TEXT, changed_at TEXT NOT NULL
+);
+`, `
+-- v6: ore permesso. NULL su permesso esistente = vecchia marcatura senza ore, giornata intera dichiarata.
+ALTER TABLE day_marks ADD COLUMN permesso_hours REAL;
+ALTER TABLE day_mark_history ADD COLUMN before_hours REAL;
+ALTER TABLE day_mark_history ADD COLUMN after_hours REAL;
+`, `
+CREATE TABLE IF NOT EXISTS day_schedules (
+  date TEXT PRIMARY KEY, start TEXT NOT NULL, end TEXT NOT NULL,
+  lunch_start TEXT, lunch_end TEXT, updated_at TEXT NOT NULL
+);
+ALTER TABLE day_mark_history ADD COLUMN before_schedule TEXT;
+ALTER TABLE day_mark_history ADD COLUMN after_schedule TEXT;
+`, `
+-- v8: log azioni router (applica/ripristino predefinito/rollback) con versione template.
+ALTER TABLE router_applications ADD COLUMN action TEXT NOT NULL DEFAULT 'apply';
+ALTER TABLE router_applications ADD COLUMN template_version INTEGER;
+`, `
+-- v9: provider separato Copilot/Ollama/locale. Dati esistenti = copilot.
+ALTER TABLE snapshots ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+ALTER TABLE daily_usage ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+ALTER TABLE monthly_usage ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+ALTER TABLE breakdown ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+ALTER TABLE monthly_breakdown ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+ALTER TABLE guardrail_unlocks ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+ALTER TABLE router_applications ADD COLUMN provider TEXT NOT NULL DEFAULT 'copilot';
+CREATE INDEX IF NOT EXISTS idx_snapshots_provider ON snapshots(provider,timestamp);
+CREATE INDEX IF NOT EXISTS idx_daily_provider ON daily_usage(provider,date);
+CREATE INDEX IF NOT EXISTS idx_breakdown_provider ON breakdown(provider,month);
+`];
+
+export class CreditsDb {
+  private constructor(private db: Database, private filePath: string) {}
+
+  static async open(filePath: string): Promise<CreditsDb> {
+    const SQL = await initSqlJs({
+      locateFile: (file: string) => path.join(path.dirname(require.resolve('sql.js')), file),
+    });
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
+    const db = existing ? new SQL.Database(existing) : new SQL.Database();
+    const instance = new CreditsDb(db, filePath);
+    instance.migrate();
+    instance.save();
+    return instance;
+  }
+
+  private migrate(): void {
+    const rows = this.db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'");
+    let version = 0;
+    if (rows.length) {
+      const v = this.db.exec("SELECT value FROM meta WHERE key='schema_version'");
+      if (v.length && v[0].values.length) version = Number(v[0].values[0][0] ?? 0);
+    }
+    for (let i = version; i < MIGRATIONS.length; i++) this.db.run(MIGRATIONS[i]);
+    this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)", [String(SCHEMA_VERSION)]);
+  }
+
+  save(): void {
+    fs.writeFileSync(this.filePath, Buffer.from(this.db.export()));
+  }
+
+  insertSnapshot(s: { timestamp: string; accountHash?: string; plan?: string; quotaType: string; used: number; remaining: number; entitlement: number; resetDate?: string; source: string; provider?: string }): void {
+    const percent = s.entitlement > 0 ? (s.used / s.entitlement) * 100 : null;
+    this.db.run(
+      'INSERT INTO snapshots(timestamp,account_hash,plan,quota_type,used,remaining,entitlement,percent_used,reset_date,source,provider) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      [s.timestamp, s.accountHash ?? null, s.plan ?? null, s.quotaType, s.used, s.remaining, s.entitlement, percent, s.resetDate ?? null, s.source, s.provider ?? 'copilot']
+    );
+    this.save();
+  }
+
+  upsertDaily(date: string, quotaType: string, usedDelta: number, completionsDelta = 0, provider = 'copilot'): void {
+    this.db.run(
+      `INSERT INTO daily_usage(date,quota_type,used_delta,completions_delta,provider) VALUES(?,?,?,?,?)
+       ON CONFLICT(date,quota_type) DO UPDATE SET used_delta=excluded.used_delta, completions_delta=excluded.completions_delta`,
+      [date, quotaType, usedDelta, completionsDelta, provider]
+    );
+    this.save();
+  }
+
+  /** Import CSV con dedup su hash file. Mesi passati -> aggregato mensile, mese corrente -> giornaliero. */
+  importBreakdown(rows: { date: string; model: string; task: string; credits: number; classificationSource?: string }[], fileContent: string, now = new Date(), provider = 'copilot'): { imported: boolean; rows: number } {
+    const hash = crypto.createHash('sha256').update(fileContent).digest('hex');
+    const seen = this.db.exec('SELECT file_hash FROM imports WHERE file_hash=?', [hash]);
+    if (seen.length && seen[0].values.length) return { imported: false, rows: 0 };
+    const currentMonth = now.toISOString().slice(0, 7);
+    for (const r of rows) {
+      const m = r.date.match(/(\d{4}-\d{2}-\d{2})/);
+      const month = m ? m[1].slice(0, 7) : currentMonth;
+      if (month < currentMonth) {
+        this.db.run('INSERT INTO monthly_breakdown(month,model,task,credits,requests,tokens,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          [month, r.model, r.task, r.credits, null, null, 'csv-import', r.task, r.classificationSource ?? 'unclassified', provider]);
+        this.db.run(
+          `INSERT INTO monthly_usage(month,quota_type,used_total,provider) VALUES(?,?,?,?)
+           ON CONFLICT(month,quota_type) DO UPDATE SET used_total=used_total+excluded.used_total`,
+          [month, provider === 'copilot' ? 'premium' : `${provider}-credits`, r.credits, provider]);
+      } else {
+        this.db.run('INSERT INTO breakdown(date,month,model,task,credits,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?,?)',
+          [m ? m[1] : null, month, r.model, r.task, r.credits, 'csv-import', r.task, r.classificationSource ?? 'unclassified', provider]);
+        if (m) this.upsertDailyQuiet(m[1], provider === 'copilot' ? 'premium' : `${provider}-credits`, r.credits, provider);
+      }
+    }
+    this.db.run('INSERT INTO imports(file_hash,imported_at,rows) VALUES(?,?,?)', [hash, now.toISOString(), rows.length]);
+    this.save();
+    return { imported: true, rows: rows.length };
+  }
+
+  private upsertDailyQuiet(date: string, quotaType: string, delta: number, provider = 'copilot'): void {
+    this.db.run(
+      `INSERT INTO daily_usage(date,quota_type,used_delta,provider) VALUES(?,?,?,?)
+       ON CONFLICT(date,quota_type) DO UPDATE SET used_delta=used_delta+excluded.used_delta`,
+      [date, quotaType, delta, provider]);
+  }
+
+  /**
+   * Compattazione: daily_usage solo mese corrente (+ N mesi dettaglio configurati,
+   * default 0 oltre corrente). Mesi passati aggregati in monthly_usage e
+   * monthly_breakdown, poi dettaglio eliminato. Idempotente.
+   * Snapshot grezzi: conservati rawSnapshotDays giorni (default 7).
+   */
+  compact(now = new Date(), keepDailyMonths = 0, rawSnapshotDays = 7, dailyBudget = 0): { monthsCompacted: string[] } {
+    const currentMonth = now.toISOString().slice(0, 7);
+    // Mese soglia dettaglio: corrente meno keepDailyMonths
+    const thresholdDate = new Date(now.getFullYear(), now.getMonth() - keepDailyMonths, 1);
+    const thresholdMonth = thresholdDate.toISOString().slice(0, 7);
+    const months = this.query<{ month: string }>(
+      "SELECT DISTINCT substr(date,1,7) AS month FROM daily_usage WHERE substr(date,1,7) < ? ORDER BY month", [thresholdMonth]);
+    const compacted: string[] = [];
+    for (const { month } of months) {
+      if (month >= currentMonth && keepDailyMonths === 0) continue;
+      const agg = this.query<{ quota_type: string; provider: string; total: number; comp: number; days: number; over: number }>(
+        `SELECT quota_type, provider, SUM(used_delta) AS total, SUM(completions_delta) AS comp, COUNT(*) AS days,
+                SUM(CASE WHEN ? > 0 AND used_delta > ? THEN 1 ELSE 0 END) AS over
+         FROM daily_usage WHERE substr(date,1,7)=? GROUP BY quota_type, provider`, [dailyBudget, dailyBudget, month]);
+      for (const a of agg) {
+        this.db.run(
+          `INSERT INTO monthly_usage(month,quota_type,used_total,completions_total,workdays,budget_total,over_budget_days,provider)
+           VALUES(?,?,?,?,?,?,?,?)
+           ON CONFLICT(month,quota_type) DO UPDATE SET used_total=excluded.used_total,
+             completions_total=excluded.completions_total, over_budget_days=excluded.over_budget_days`,
+          [month, a.quota_type, a.total, a.comp, a.days, dailyBudget > 0 ? dailyBudget * a.days : null, a.over, a.provider ?? 'copilot']);
+      }
+      // breakdown giornaliero del mese -> monthly_breakdown aggregato, poi elimina
+      const bd = this.query<{ model: string; task: string; task_category: string | null; classification_source: string | null; credits: number; source: string; provider: string }>(
+        'SELECT model, task, task_category, classification_source, SUM(credits) AS credits, source, provider FROM breakdown WHERE month=? GROUP BY model, task, task_category, classification_source, source, provider', [month]);
+      if (bd.length) {
+        this.db.run('DELETE FROM monthly_breakdown WHERE month=? AND source=?', [month, 'compacted']);
+        for (const b of bd) {
+          this.db.run('INSERT INTO monthly_breakdown(month,model,task,credits,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?)',
+            [month, b.model, b.task, b.credits, 'compacted', b.task_category ?? b.task, b.classification_source ?? 'unclassified', b.provider ?? 'copilot']);
+        }
+        this.db.run('DELETE FROM breakdown WHERE month=?', [month]);
+      }
+      this.db.run("DELETE FROM daily_usage WHERE substr(date,1,7)=?", [month]);
+      compacted.push(month);
+    }
+    const cutoff = new Date(now.getTime() - rawSnapshotDays * 86400000).toISOString();
+    this.db.run('DELETE FROM snapshots WHERE timestamp < ?', [cutoff]);
+    this.save();
+    return { monthsCompacted: compacted };
+  }
+
+  query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): T[] {
+    const stmt = this.db.prepare(sql);
+    stmt.bind(params as never[]);
+    const out: T[] = [];
+    while (stmt.step()) out.push(stmt.getAsObject() as T);
+    stmt.free();
+    return out;
+  }
+
+  dailyUsage(provider = 'copilot'): { day: string; credits: number }[] {
+    return this.query<{ date: string; used_delta: number }>(
+      "SELECT date, used_delta FROM daily_usage WHERE provider=? ORDER BY date", [provider])
+      .map((r) => ({ day: r.date, credits: r.used_delta }));
+  }
+
+  monthlyUsage(provider = 'copilot'): { month: string; credits: number; days: number }[] {
+    const monthly = this.query<{ month: string; used_total: number; workdays: number | null }>(
+      "SELECT month, used_total, workdays FROM monthly_usage WHERE provider=? ORDER BY month", [provider])
+      .map((r) => ({ month: r.month, credits: r.used_total, days: r.workdays ?? 0 }));
+    const current = this.query<{ month: string; total: number; days: number }>(
+      "SELECT substr(date,1,7) AS month, SUM(used_delta) AS total, COUNT(*) AS days FROM daily_usage WHERE provider=? GROUP BY month ORDER BY month", [provider])
+      .map((r) => ({ month: r.month, credits: r.total, days: r.days }));
+    const map = new Map<string, { month: string; credits: number; days: number }>();
+    for (const m of [...monthly, ...current]) map.set(m.month, m);
+    return [...map.values()].sort((a, b) => a.month.localeCompare(b.month));
+  }
+
+  /** Correzione manuale categoria: salvata solo come hash della chiave, mai titolo/prompt. */
+  saveCategoryCorrection(key: string, category: string): void {
+    const keyHash = crypto.createHash('sha256').update(key.trim().toLowerCase()).digest('hex');
+    this.db.run('INSERT OR REPLACE INTO category_corrections(key_hash,category,updated_at) VALUES(?,?,?)',
+      [keyHash, category, new Date().toISOString()]);
+    this.save();
+  }
+
+  saveDayMark(date: string, dayType: string, permessoHours: number | null = null): void {
+    if (dayType === 'lavorativo') this.db.run('DELETE FROM day_marks WHERE date=?', [date]);
+    else this.db.run('INSERT OR REPLACE INTO day_marks(date,day_type,updated_at,permesso_hours) VALUES(?,?,?,?)', [date, dayType, new Date().toISOString(), dayType === 'permesso' ? permessoHours : null]);
+    this.save();
+  }
+  listDayMarks(): Record<string, string> {
+    const rows = this.query<{ date: string; day_type: string }>('SELECT date, day_type FROM day_marks ORDER BY date');
+    return Object.fromEntries(rows.map((r) => [r.date, r.day_type]));
+  }
+  listPermessoHours(): Record<string, number> {
+    const rows = this.query<{ date: string; permesso_hours: number }>("SELECT date, permesso_hours FROM day_marks WHERE day_type='permesso' AND permesso_hours IS NOT NULL ORDER BY date");
+    return Object.fromEntries(rows.map((r) => [r.date, r.permesso_hours]));
+  }
+  logDayMarkChange(date: string, before: string | null, after: string | null, beforeHours: number | null = null, afterHours: number | null = null, beforeSchedule: unknown = null, afterSchedule: unknown = null): void {
+    this.db.run('INSERT INTO day_mark_history(date,before_type,after_type,changed_at,before_hours,after_hours,before_schedule,after_schedule) VALUES(?,?,?,?,?,?,?,?)',
+      [date, before, after, new Date().toISOString(), beforeHours, afterHours, beforeSchedule ? JSON.stringify(beforeSchedule) : null, afterSchedule ? JSON.stringify(afterSchedule) : null]);
+    this.save();
+  }
+  listDayMarkHistory(limit = 50): { date: string; before: string | null; after: string | null; beforeHours: number | null; afterHours: number | null; at: string }[] {
+    return this.query<{ date: string; before_type: string | null; after_type: string | null; before_hours: number | null; after_hours: number | null; changed_at: string }>(
+      'SELECT date, before_type, after_type, before_hours, after_hours, changed_at FROM day_mark_history ORDER BY id DESC LIMIT ?', [limit])
+      .map((r) => ({ date: r.date, before: r.before_type, after: r.after_type, beforeHours: r.before_hours, afterHours: r.after_hours, at: r.changed_at }));
+  }
+  clearDayMarksMonth(prefix: string): void {
+    this.db.run('DELETE FROM day_marks WHERE date LIKE ?', [`${prefix}%`]);
+    this.db.run('DELETE FROM day_schedules WHERE date LIKE ?', [`${prefix}%`]);
+    this.save();
+  }
+
+  saveDaySchedule(date: string, schedule: { start: string; end: string; lunchStart?: string; lunchEnd?: string } | null): void {
+    if (!schedule) this.db.run('DELETE FROM day_schedules WHERE date=?', [date]);
+    else this.db.run('INSERT OR REPLACE INTO day_schedules(date,start,end,lunch_start,lunch_end,updated_at) VALUES(?,?,?,?,?,?)', [date, schedule.start, schedule.end, schedule.lunchStart ?? null, schedule.lunchEnd ?? null, new Date().toISOString()]);
+    this.save();
+  }
+  listDaySchedules(): Record<string, { start: string; end: string; lunchStart?: string; lunchEnd?: string }> {
+    const rows = this.query<{ date: string; start: string; end: string; lunch_start: string | null; lunch_end: string | null }>('SELECT * FROM day_schedules ORDER BY date');
+    return Object.fromEntries(rows.map((r) => [r.date, { start: r.start, end: r.end, lunchStart: r.lunch_start ?? undefined, lunchEnd: r.lunch_end ?? undefined }]));
+  }
+  logGuardrailUnlock(date: string, thresholdPercent: number, todayPercent: number | null, provider = 'copilot'): void {
+    this.db.run('INSERT INTO guardrail_unlocks(date,unlocked_at,threshold_percent,today_percent,provider) VALUES(?,?,?,?,?)',
+      [date, new Date().toISOString(), thresholdPercent, todayPercent, provider]);
+    this.save();
+  }
+
+  guardrailUnlocks(): { date: string; threshold_percent: number; today_percent: number | null }[] {
+    return this.query('SELECT date, threshold_percent, today_percent, provider FROM guardrail_unlocks ORDER BY id');
+  }
+
+  logRouterApplication(preset: string, backupDir: string, action: 'apply' | 'restore-default' | 'rollback' = 'apply', templateVersion: number | null = null, provider = 'copilot'): void {
+    this.db.run('INSERT INTO router_applications(applied_at,preset,backup_dir,action,template_version,provider) VALUES(?,?,?,?,?,?)',
+      [new Date().toISOString(), preset, backupDir, action, templateVersion, provider]);
+    this.save();
+  }
+
+  routerApplications(): { applied_at: string; preset: string; backup_dir: string; action: string; template_version: number | null }[] {
+    return this.query('SELECT applied_at, preset, backup_dir, action, template_version, provider FROM router_applications ORDER BY id');
+  }
+
+  replaceProviderBreakdown(provider: string, rows: { date: string; model: string; task: string; credits: number; requests?: number; tokensIn?: number; tokensOut?: number; tokensCache?: number; classificationSource?: string }[], source: string): void {
+    this.db.run('DELETE FROM breakdown WHERE provider=? AND source=?', [provider, source]);
+    for (const r of rows) {
+      const month = r.date.slice(0, 7);
+      this.db.run('INSERT INTO breakdown(date,month,model,task,credits,requests,tokens_in,tokens_out,tokens_cache,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [r.date, month, r.model, r.task, r.credits, r.requests ?? null, r.tokensIn ?? null, r.tokensOut ?? null, r.tokensCache ?? null, source, r.task, r.classificationSource ?? 'unclassified', provider]);
+    }
+    this.save();
+  }
+
+  categorySummary(): { category: string; credits: number; classification_source: string }[] {
+    return this.query(
+      `SELECT COALESCE(task_category, task, 'Altro/Non classificato') AS category,
+              COALESCE(classification_source, 'unclassified') AS classification_source,
+              SUM(credits) AS credits
+       FROM monthly_breakdown GROUP BY category, classification_source ORDER BY credits DESC`);
+  }
+
+  exportJson(): string {
+    return JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      daily_usage: this.query('SELECT * FROM daily_usage ORDER BY date'),
+      monthly_usage: this.query('SELECT * FROM monthly_usage ORDER BY month'),
+      monthly_breakdown: this.query('SELECT * FROM monthly_breakdown ORDER BY month'),
+    }, null, 2);
+  }
+
+  clearHistory(): void {
+    for (const t of ['snapshots', 'daily_usage', 'monthly_usage', 'breakdown', 'monthly_breakdown', 'imports', 'category_corrections', 'guardrail_unlocks', 'router_applications']) {
+      this.db.run(`DELETE FROM ${t}`);
+    }
+    this.save();
+  }
+
+  close(): void { this.save(); this.db.close(); }
+}
+
+export function accountHash(accountId: string): string {
+  return crypto.createHash('sha256').update(accountId).digest('hex').slice(0, 16);
+}
