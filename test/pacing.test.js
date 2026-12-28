@@ -914,24 +914,24 @@ test('status compatto combinato: due cerchi indipendenti AI/completions colori d
   assert.equal(formatCombinedStatusBar({
     ai: { circle: '🟢', icon: '🤖', label: 'Free', percentUsed: 4, used: 8, entitlement: 200, trendPercent: 12 },
     completions: { circle: '🟠', icon: '⌨', label: '', percentUsed: 88, used: 1760, entitlement: 2000, trendPercent: 97 },
-  }), '🟢 🤖 Free 4% 8/200 ↗12% · 🟠 ⌨ 88% 1760/2000 ↗97%');
+  }), '🟢🤖Free 4% 8/200↗12 · 🟠⌨88% 1760/2000↗97');
   assert.equal(formatCombinedStatusBar({
     ai: { circle: '🟢', icon: '🤖', label: 'Pro', percentUsed: 62, used: 930, entitlement: 1500, trendPercent: 88 },
     completions: { circle: '🟢', icon: '⌨', label: '', percentUsed: null, unlimited: true },
-  }), '🟢 🤖 Pro 62% 930/1500 ↗88% · 🟢 ⌨ ∞');
+  }), '🟢🤖Pro 62% 930/1500↗88 · 🟢⌨∞');
   assert.equal(formatCombinedStatusBar({
     ai: { circle: '🟢', icon: '🤖', label: 'Ollama Pro', percentUsed: 42, usedLabel: '$25.20/$60.00', trendPercent: 70 },
     completions: { circle: '🟠', icon: '⌨', label: 'Copilot Free', percentUsed: 88, used: 1760, entitlement: 2000, trendPercent: 94 },
-  }), '🟢 🤖 Ollama Pro 42% $25.20/$60.00 ↗70% · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%');
+  }), '🟢🤖Ollama 42% 25/60↗70 · 🟠⌨Free 88% 1760/2000↗94');
   assert.equal(formatCombinedStatusBar({
     ai: { circle: '🟢', icon: '🤖', label: 'Copilot Pro', percentUsed: 62, used: 930, entitlement: 1500, trendPercent: 88 },
     completions: { circle: '🟢', icon: '⌨', label: 'Ollama locale', percentUsed: null, unlimited: true },
-  }), '🟢 🤖 Copilot Pro 62% 930/1500 ↗88% · 🟢 ⌨ Ollama locale ∞');
+  }), '🟢🤖Pro 62% 930/1500↗88 · 🟢⌨Ollama∞');
   assert.deepEqual(STATUS_BAR_PRIORITIES, { main: 1000, completions: 999, ollama: 998, selector: 997 });
   const fs = require('fs');
   const ext = fs.readFileSync('src/extension.ts', 'utf8');
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.version, '0.2.9');
+  assert.equal(pkg.version, '0.2.10');
   assert.equal(pkg.contributes.configuration.properties['copilotCredits.statusBarFormat'].default, 'compatto');
   assert.match(ext, /function updateCompactStatusBar[\s\S]*currentProviderStatusBar\.hide\(\);[\s\S]*completionsStatusBar\.hide\(\);[\s\S]*ollamaStatusBar\.hide\(\);/);
   assert.match(ext, /statusBar\.command = 'copilotCredits\.quickMenu'/);
@@ -949,14 +949,14 @@ test('Ollama locale vs cloud 0.2.9: plan pro, cloud n/d completions, unknown fal
   assert.equal(formatCombinedStatusBar({
     ai: { circle: '🟢', icon: '🤖', label: 'Ollama locale', percentUsed: null, unlimited: true },
     completions: { circle: '🟠', icon: '⌨', label: 'Copilot Free', percentUsed: 88, used: 1760, entitlement: 2000, trendPercent: 94 },
-  }), '🟢 🤖 Ollama locale ∞ · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%');
+  }), '🟢🤖Ollama∞ · 🟠⌨Free 88% 1760/2000↗94');
 
   // Cloud esplicito senza API key/balance: n/d dichiarato, completions resta secondo cerchio.
   assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'ollama-cloud', currentSource: 'manual', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'ollama-cloud');
   assert.equal(formatCombinedStatusBar({
     ai: { circle: '⚪', icon: '🤖', label: 'Ollama Pro', percentUsed: null, unavailableLabel: 'n/d' },
     completions: { circle: '🟢', icon: '⌨', label: 'Copilot Free', percentUsed: 62, used: 1240, entitlement: 2000, trendPercent: 88 },
-  }), '⚪ 🤖 Ollama Pro n/d · 🟢 ⌨ Copilot Free 62% 1240/2000 ↗88%');
+  }), '⚪🤖OllamaPro n/d · 🟢⌨Free 62% 1240/2000↗88');
 
   // Entrambi/unknown o inferenza debole cloud: quota Copilot reale vince su Pro n/d.
   assert.equal(resolveAiStatusKind({ providerMode: 'both', currentProvider: 'unknown', currentSource: 'unknown', ollamaPlan: 'pro', copilotQuotaAvailable: true, ollamaCloudAvailable: false }), 'copilot');
@@ -1046,4 +1046,80 @@ test('calendario dropdown pianificazione crediti entrambi colori budget assente 
   const usage={'2026-12-15':{date:'2026-12-15',credits:96,budget:100,completions:120,completionsBudget:100,source:'CSV+SQLite',providerDetails:'Copilot, Ollama',taskDetails:'Debug/sonnet 50'}};
   const html=renderCalendarHtml({year:2026,month0:11,marks:{'2026-12-15':'permesso'},permessoHours:{'2026-12-15':2},workdays:[1,2,3,4,5],summary:null,nonce:'x',isNextMonth:false,view:'both',usage,language:'en',timeZoneLabel:'Europe/Rome'});
   assert.match(html,/Calendar view/); assert.match(html,/Credits consumed/); assert.match(html,/Both/); assert.match(html,/96\.0 credits · 96%/); assert.match(html,/120 completions · 120%/); assert.match(html,/data absent/); assert.match(html,/Copilot, Ollama/); assert.match(html,/Debug\/sonnet/); assert.match(html,/Leave<\/span>/); assert.doesNotMatch(html,/Leave 4h<\/span>/);
+});
+
+
+test('status bar fail-safe visibilita placeholder id nomi errore sanitizzato', () => {
+  const fs = require('fs');
+  const { STATUS_BAR_IDS, STATUS_BAR_NAMES, STATUS_BAR_PLACEHOLDER, STATUS_BAR_FALLBACK, STATUS_BAR_PRIORITIES, safeStatusBarError } = require('../out/statusbar');
+  assert.deepEqual(STATUS_BAR_IDS, {
+    main: 'copilotCredits.status.main',
+    completions: 'copilotCredits.status.completions',
+    ollama: 'copilotCredits.status.ollama',
+    selector: 'copilotCredits.status.selector',
+  });
+  assert.equal(STATUS_BAR_NAMES.main, 'Copilot Credits');
+  assert.equal(STATUS_BAR_PLACEHOLDER, '🟢 🤖 Copilot Credits');
+  assert.equal(STATUS_BAR_FALLBACK, '⚪ 🤖 Copilot Credits n/d');
+  assert.ok(STATUS_BAR_PRIORITIES.main > STATUS_BAR_PRIORITIES.completions);
+  const safe = safeStatusBarError(new Error('Bearer abcdefghijklmnopqrstuvwxyz0123456789 token=segreto123'));
+  assert.doesNotMatch(safe, /abcdefghijklmnopqrstuvwxyz|segreto123/);
+  assert.match(safe, /redacted/);
+
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  // Placeholder mostrato in activate prima di DB, cache, update e refresh.
+  const activate = ext.slice(ext.indexOf('export function activate'));
+  assert.ok(activate.indexOf('statusBar.text = STATUS_BAR_PLACEHOLDER') < activate.indexOf('CreditsDb.open'));
+  assert.ok(activate.indexOf('statusBar.show()') < activate.indexOf('updateStatusBar(context);\n  remotePlans'));
+  assert.match(ext, /createStatusBarItem\(STATUS_BAR_IDS\.main, vscode\.StatusBarAlignment\.Right, STATUS_BAR_PRIORITIES\.main\)/);
+  assert.match(ext, /createStatusBarItem\(STATUS_BAR_IDS\.completions, vscode\.StatusBarAlignment\.Right, STATUS_BAR_PRIORITIES\.completions\)/);
+  assert.match(ext, /statusBar\.name = STATUS_BAR_NAMES\.main/);
+  // Wrapper fail-safe per compatto ed esteso: errore -> fallback visibile.
+  assert.match(ext, /function updateStatusBar\(context: vscode\.ExtensionContext\): void \{\s+try \{\s+updateStatusBarUnsafe\(context\);\s+\/\/ Invariante finale[\s\S]*?statusBar\.show\(\);\s+\} catch \(error\) \{\s+showStatusBarFallback\(error\);/);
+  assert.match(ext, /function showStatusBarFallback\(error: unknown\)[\s\S]*statusBar\.text = STATUS_BAR_FALLBACK[\s\S]*safeStatusBarError\(error\)[\s\S]*statusBar\.show\(\)/);
+  assert.doesNotMatch(ext, /statusBar\.hide\(\)/);
+});
+
+
+test('status compatto budget massimo 48 caratteri casi reali e peggiori', () => {
+  const { formatCombinedStatusBar, visibleStatusLength, COMPACT_STATUS_MAX_CHARS } = require('../out/statusbar');
+  const cases = [
+    [{ circle:'🟢',icon:'🤖',label:'Free',percentUsed:4,used:8,entitlement:200,trendPercent:12 },{ circle:'🟠',icon:'⌨',label:'',percentUsed:62,used:1240,entitlement:2000,trendPercent:88 }],
+    [{ circle:'🟢',icon:'🤖',label:'Pro',percentUsed:62,used:930,entitlement:1500,trendPercent:88 },{ circle:'🟢',icon:'⌨',label:'',percentUsed:null,unlimited:true }],
+    [{ circle:'🟢',icon:'🤖',label:'Ollama locale',percentUsed:null,unlimited:true },{ circle:'🟠',icon:'⌨',label:'Copilot Free',percentUsed:88,used:1760,entitlement:2000,trendPercent:94 }],
+    [{ circle:'🟢',icon:'🤖',label:'Ollama Pro',percentUsed:42,usedLabel:'$25.20/$60.00',trendPercent:70 },{ circle:'🟠',icon:'⌨',label:'Copilot Free',percentUsed:88,used:1760,entitlement:2000,trendPercent:94 }],
+    [{ circle:'🔴',icon:'🤖',label:'Copilot Max',percentUsed:100,used:20000,entitlement:20000,trendPercent:100,exhaustionShort:'28/12' },{ circle:'🔴',icon:'⌨',label:'Copilot Free',percentUsed:100,used:2000,entitlement:2000,trendPercent:100,exhaustionShort:'28/12' }],
+    [{ circle:'🔴',icon:'🤖',label:'Ollama Pay as you go',percentUsed:100,usedLabel:'$300.00/$300.00',trendPercent:100,exhaustionShort:'28/12' },{ circle:'🔴',icon:'⌨',label:'Copilot Enterprise',percentUsed:100,used:3900,entitlement:3900,trendPercent:100,exhaustionShort:'28/12' }],
+  ];
+  for (const [ai, completions] of cases) {
+    const text = formatCombinedStatusBar({ ai, completions, locked: true });
+    assert.ok(visibleStatusLength(text) <= COMPACT_STATUS_MAX_CHARS, `${visibleStatusLength(text)} ${text}`);
+    assert.match(text, /🤖/); assert.match(text, /⌨/);
+  }
+  assert.equal(formatCombinedStatusBar({ ai: cases[0][0], completions: cases[0][1] }), '🟢🤖Free 4% 8/200↗12 · 🟠⌨62% 1240/2000↗88');
+  assert.equal(formatCombinedStatusBar({ ai: cases[2][0], completions: cases[2][1] }), '🟢🤖Ollama∞ · 🟠⌨Free 88% 1760/2000↗94');
+});
+
+
+test('brand 60s Tech icona activity bar hover tooltip azioni', () => {
+  const fs = require('fs');
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.icon, 'media/icon.png');
+  assert.ok(fs.statSync('media/icon.png').size > 10000);
+  assert.ok(fs.readFileSync('media/activity.svg', 'utf8').includes('>60</text>'));
+  const container = pkg.contributes.viewsContainers.activitybar[0];
+  assert.deepEqual(container, { id: 'copilotCredits', title: '60s Tech Credits', icon: 'media/activity.svg' });
+  assert.equal(pkg.contributes.views.copilotCredits[0].id, 'copilotCredits.actions');
+  assert.equal(pkg.contributes.views.copilotCredits[0].contextualTitle, '60s Tech Credits');
+  assert.match(pkg.contributes.viewsWelcome[0].contents, /60s Tech Credits[\s\S]*command:copilotCredits\.openDashboard[\s\S]*command:copilotCredits\.openSettings[\s\S]*command:copilotCredits\.openCalendar/);
+  const { brandTooltipMarkdown, BRAND_LOGO_DATA_URI } = require('../out/statusbar');
+  assert.match(BRAND_LOGO_DATA_URI, /^data:image\/svg\+xml;base64,/);
+  const hover = brandTooltipMarkdown('AI <b>Free</b>\nCompletions & trend');
+  assert.match(hover, /<img src="data:image\/svg\+xml;base64,[^"]+" width="42" height="42" alt="60s Tech"> \*\*60s Tech Credits\*\*/);
+  assert.match(hover, /AI &lt;b&gt;Free&lt;\/b&gt;<br>Completions &amp; trend/);
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  assert.match(ext, /new vscode\.MarkdownString\(brandTooltipMarkdown\(details\)\)[\s\S]*md\.supportHtml = true;[\s\S]*md\.isTrusted = false;[\s\S]*statusBar\.tooltip = md;/);
+  assert.match(ext, /class BrandActionsProvider[\s\S]*Dashboard[\s\S]*Impostazioni[\s\S]*Calendario/);
+  assert.match(ext, /registerTreeDataProvider\('copilotCredits\.actions', new BrandActionsProvider\(\)\)/);
+  assert.doesNotMatch(ext, /statusBar\.hide\(\)/);
 });
