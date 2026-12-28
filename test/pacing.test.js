@@ -425,18 +425,19 @@ test('router 60s Tech preset, sezione gestita, backup rollback', () => {
 });
 const { formatStatusBar } = require('../out/statusbar');
 test('status bar piano/trend e Free completions', () => {
-  assert.equal(formatStatusBar({ circle:'🟠', planLabel:'pro', monthPercent:62, todayPercent:126, trendPercent:88 }), '🟠 Copilot Pro 62% · oggi 126% · trend 88%');
-  assert.equal(formatStatusBar({ circle:'🟢', planLabel:'free', monthPercent:4, todayPercent:null, trendPercent:12, completions:{percentUsed:62,remaining:760,trendPercent:88} }), '🟢 🤖 Copilot Free 4% · trend 12%');
-  assert.equal(formatStatusBar({ circle:'🔴', planLabel:'proPlus', monthPercent:96, todayPercent:120, trendPercent:130, format:'compatto', locked:true }), '🔴 Copilot Pro+ 96% · trend 130% · 🔒 soft-lock');
+  assert.equal(formatStatusBar({ circle:'🟠', planLabel:'pro', monthPercent:62, used:930, entitlement:1500, todayPercent:126, trendPercent:88 }), '🟠 Copilot Pro 62% · 930/1500 usati · oggi 126% · trend 88%');
+  assert.equal(formatStatusBar({ circle:'🟢', planLabel:'free', monthPercent:4, used:8, entitlement:200, todayPercent:null, trendPercent:12, completions:{percentUsed:62,remaining:760,trendPercent:88} }), '🟢 🤖 Copilot Free 4% · 8/200 usati · trend 12%');
+  assert.equal(formatStatusBar({ circle:'🔴', planLabel:'proPlus', monthPercent:96, used:6720, entitlement:7000, todayPercent:120, trendPercent:130, format:'compatto', locked:true }), '🔴 Copilot Pro+ 96% · 6720/7000 usati · trend 130% · 🔒 soft-lock');
+  assert.equal(formatStatusBar({ circle:'⚪', planLabel:'pro', monthPercent:0, used:null, entitlement:null, todayPercent:null, trendPercent:0 }), '⚪ Copilot Pro 0% · trend 0%');
   assert.equal(formatStatusBar({ circle:'🔴', planLabel:'pro', monthPercent:62, todayPercent:126, trendPercent:119, exhaustionShort:'28/12' }), '🔴 Copilot Pro 62% · oggi 126% · trend 119% · 📈 28/12');
   assert.equal(formatStatusBar({ circle:'🔴', planLabel:'pro', monthPercent:62, todayPercent:126, trendPercent:119, format:'compatto', exhaustionShort:'28/12' }), '🔴 Copilot Pro 62% · trend 119% · 📈 28/12');
   assert.equal(formatStatusBar({ circle:'🟢', planLabel:'free', monthPercent:4, todayPercent:20, trendPercent:12, format:'compatto' }), '🟢 Copilot Free 4% · trend 12%');
 });
 const { formatFreeIndicators } = require('../out/statusbar');
 test('Free due indicatori separati e n/d onesto', () => {
-  const f = formatFreeIndicators({ modelCircle:'🟠', completionsCircle:'🟢', modelPercent:88, modelTrendPercent:92, completionsPercent:62, completionsRemaining:760, completionsTrendPercent:88 });
-  assert.equal(f.model, '🟠 🤖 Copilot Free 88% · trend 92%');
-  assert.equal(f.completions, '🟢 ⌨ Copilot Free · completions 62% · 760 rimasti · trend 88%');
+  const f = formatFreeIndicators({ modelCircle:'🟠', completionsCircle:'🟢', modelPercent:4, modelUsed:8, modelEntitlement:200, modelTrendPercent:12, completionsPercent:62, completionsUsed:1240, completionsEntitlement:2000, completionsRemaining:760, completionsTrendPercent:88 });
+  assert.equal(f.model, '🟠 🤖 Copilot Free 4% · 8/200 usati · trend 12%');
+  assert.equal(f.completions, '🟢 ⌨ Copilot Free · completions 62% · 1240/2000 usati · 760 rimasti · trend 88%');
   const nd = formatFreeIndicators({ modelCircle:'⚪', completionsCircle:'⚪', modelPercent:null, modelTrendPercent:null, completionsPercent:null, completionsRemaining:null, completionsTrendPercent:null });
   assert.equal(nd.model, '⚪ 🤖 Copilot Free n/d');
   assert.equal(nd.completions, '⚪ ⌨ Copilot Free · completions n/d');
@@ -880,15 +881,22 @@ test('provider corrente mapping, inferenza, switch sessione Copilot Ollama, drop
 
 test('chat e completions provider diversi, esempi Free Ollama Pro e locale Copilot Pro', () => {
   const { formatChatIndicator, formatCompletionsIndicator } = require('../out/completionsProvider');
-  assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Ollama cloud', planLabel: 'Pro', percentUsed: 42, trendPercent: 70, current: true }), '▶ 🟢 🤖 Ollama cloud Pro 42% · trend 70%');
-  assert.equal(formatCompletionsIndicator({ circle: '🟠', provider: 'copilot', planLabel: 'Free', percentUsed: 88, remaining: 240, trendPercent: 97, exhaustionShort: '30/12' }), '🟠 ⌨ Copilot Free · completions 88% · 240 rimasti · trend 97% · 📈 30/12');
-  assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Copilot', planLabel: 'Pro', percentUsed: 62, trendPercent: 80 }), '🟢 🤖 Copilot Pro 62% · trend 80%');
+  assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Ollama cloud', planLabel: 'Pro', percentUsed: 42, usedLabel: '$25.20/$60.00 usati', trendPercent: 70, current: true }), '▶ 🟢 🤖 Ollama cloud Pro 42% · $25.20/$60.00 usati · trend 70%');
+  assert.equal(formatCompletionsIndicator({ circle: '🟠', provider: 'copilot', planLabel: 'Free', percentUsed: 88, used: 1760, entitlement: 2000, remaining: 240, trendPercent: 97, exhaustionShort: '30/12' }), '🟠 ⌨ Copilot Free · completions 88% · 1760/2000 usati · 240 rimasti · trend 97% · 📈 30/12');
+  assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Copilot', planLabel: 'Pro', percentUsed: 62, used: 930, entitlement: 1500, trendPercent: 80 }), '🟢 🤖 Copilot Pro 62% · 930/1500 usati · trend 80%');
   assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'ollama-local', planLabel: 'Locale', percentUsed: null, remaining: null, unlimited: true }), '⌨ Ollama locale Locale · completions ∞');
-  assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Copilot', planLabel: 'Free', percentUsed: 4, trendPercent: 12, compact: true }), '🟢 🤖 Copilot Free 4% · trend 12%');
+  assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Copilot', planLabel: 'Free', percentUsed: 4, used: 8, entitlement: 200, trendPercent: 12, compact: true }), '🟢 🤖 Copilot Free 4% · 8/200 usati · trend 12%');
   assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Copilot', planLabel: 'Free', percentUsed: 4, trendPercent: 12, current: true, selectorOnly: true }), '▶ 🟢 🤖 Copilot Free');
-  assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'copilot', planLabel: 'Free', percentUsed: 5, remaining: 1900, trendPercent: 15, compact: true }), '🟢 ⌨ Copilot Free 5% · trend 15%');
+  assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'copilot', planLabel: 'Free', percentUsed: 62, used: 1240, entitlement: 2000, remaining: 760, trendPercent: 88, compact: true }), '🟢 ⌨ Copilot Free 62% · 1240/2000 usati · 760 rimasti · trend 88%');
   const { formatOllamaStatusBar } = require('../out/statusbar');
-  assert.equal(formatOllamaStatusBar({ circle: '🟢', planLabel: 'Pro', monthPercent: 42, trendPercent: 70, compact: true }), '🟢 🦙 Ollama Pro 42% · trend 70%');
+  assert.equal(formatOllamaStatusBar({ circle: '🟢', planLabel: 'Pro', monthPercent: 42, usedUsd: 25.2, totalUsd: 60, trendPercent: 70, compact: true }), '🟢 🦙 Ollama Pro 42% · $25.20/$60.00 usati · trend 70%');
+  assert.equal(formatOllamaStatusBar({ circle: '🟢', planLabel: 'Pro', monthPercent: 42, usedUsd: 25.2, totalUsd: 60, remainingUsd: 34.8, trendPercent: 70 }), '🟢 🦙 Ollama Pro 42% · $25.20/$60.00 usati · trend 70%');
+});
+
+test('completions status obbligatorio percentuale usati totale rimasti trend', () => {
+  const { formatCompletionsIndicator } = require('../out/completionsProvider');
+  assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'copilot', planLabel: 'Free', percentUsed: 62, used: 1240, entitlement: 2000, remaining: 760, trendPercent: 88 }), '🟢 ⌨ Copilot Free · completions 62% · 1240/2000 usati · 760 rimasti · trend 88%');
+  assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'ollama-cloud', planLabel: 'Pro', percentUsed: 42, usedLabel: '$25.20/$60.00 usati', remainingLabel: '$34.80 rimasti', trendPercent: 70 }), '🟢 ⌨ Ollama cloud Pro · completions 42% · $25.20/$60.00 usati · $34.80 rimasti · trend 70%');
 });
 
 test('timezone Europe/Rome: reset Copilot UTC convertito e ore lavorative rimanenti', () => {
