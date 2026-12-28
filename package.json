@@ -138,9 +138,10 @@
           "type": "array"
         },
         "copilotCredits.plan": {
-          "default": "pro",
-          "description": "Piano Copilot. Crediti/mese: Pro 1500, Pro+ 7000, Max 20000, Business 1900/utente pool, Enterprise 3900/utente pool, Free non dichiarato. Legacy = premium requests piani annuali pre-switch (300/1500) fino a rinnovo. L'entitlement letto dall'endpoint quota ha precedenza.",
+          "default": "auto",
+          "description": "Piano Copilot: auto (default) rileva da account GitHub access_type_sku/copilot_plan, con fallback prudente Free se premium assente, chat ≤200 e completions 2000; copilot_plan individual ambiguo non diventa Pro. Valore diverso da auto = manuale rispettato. Crediti/mese: Pro 1500, Pro+ 7000, Max 20000, Business 1900/utente pool, Enterprise 3900/utente pool, Free quota chat/completions da endpoint. Legacy = premium requests piani annuali pre-switch (300/1500) fino a rinnovo. Entitlement endpoint ha precedenza sui limiti.",
           "enum": [
+            "auto",
             "free",
             "pro",
             "proPlus",
@@ -288,7 +289,7 @@
             "compatto"
           ],
           "default": "esteso",
-          "description": "Formato status bar: esteso con piano e trend (Free mostra completions/rimasti), compatto solo percentuali."
+          "description": "Formato status bar AI: esteso piano + % mese + oggi + trend fine mese; compatto piano + % mese + trend fine mese (oggi nel tooltip). Free AI e completions sono indicatori separati, entrambi con % e trend."
         },
         "copilotCredits.showCompletionsStatusBar": {
           "type": "boolean",
@@ -516,7 +517,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.5",
+  "version": "0.2.6",
   "dependencies": {
     "sql.js": "^1.17.0"
   },

@@ -13,7 +13,7 @@ Requisiti: VS Code 1.90+, account GitHub con Copilot (Free/Pro/Pro+/Max/Business
    Oppure da terminale: `code --install-extension copilot-credits-monitor-0.1.0.vsix`
 3. Ricarica la finestra quando VS Code lo chiede (o Palette comandi → *Developer: Reload Window*).
 4. Accedi a GitHub dentro VS Code con l'account che ha Copilot (icona account in basso a sinistra).
-5. Prima configurazione: Palette comandi → **Copilot Credits: imposta piano**, poi in Settings → *Copilot Credits Monitor* controlla giorni lavorativi (default lun–ven) e festività.
+5. Prima configurazione: piano default **Auto**, rilevato da account GitHub (Free incluso); usa Palette comandi → **Copilot Credits: imposta piano** solo per override manuale. Poi in Settings → *Copilot Credits Monitor* controlla giorni lavorativi (default lun–ven) e festività.
 6. Dove guardare: la **status bar** in basso a destra mostra % mese e % di oggi sul budget giornaliero; clicca l’icona modelli per la finestra dedicata **Modelli e task**; nel Free l’icona ⌨ apre la sezione dedicata **Autocompletamento**.
 
 Aggiornamento: installa il nuovo `.vsix` allo stesso modo, sostituisce la vecchia versione. Disinstallazione: pannello Extensions → icona ingranaggio → Uninstall.
@@ -44,7 +44,7 @@ Poi apri la cartella in VS Code e premi **F5** (Extension Development Host). Nod
 - **Autocompletamento (completions / next edit suggestions)** dallo snapshot quota: usati/rimanenti/% e pacing se a consumo; **«illimitato»** nei piani pagati (fuori dal meter AI Credits), Free 2.000 completions/mese note. Nessuna percentuale inventata se lo snapshot è illimitato o assente. Idem per lo snapshot chat.
 - **Breakdown modelli/task**: l'endpoint quota dà **solo il totale**, non esiste breakdown ufficiale in tempo reale. Importa il CSV del report usage GitHub (*Copilot Credits: importa CSV usage*) per vedere un rettangolo per modello: lunghezza proporzionale ai crediti, colore distinto per modello, segmenti interni proporzionali alle tipologie di task di quel modello (segmenti somma 100% del modello), con legenda, crediti, % totale/piano, righe/richieste e testo accessibile. Senza breakdown la dashboard mostra uno stato vuoto onesto. La serie giornaliera viene dagli snapshot locali. Le stime sono dichiarate, mai presentate come dati ufficiali GitHub.
 
-Piani (dal 1/6/2026, 1 credito AI = 0,01 $, reset il 1° UTC): Pro 1.500/mese, Pro+ 7.000, Max 20.000, Business 1.900/utente pool, Enterprise 3.900/utente pool, Free allowance AI non dichiarata + 2.000 completions. Piani annuali Pro/Pro+ pre-switch restano a premium requests (300/1.500) fino a rinnovo: usa piano `legacyPro`/`legacyProPlus`.
+Piani (dal 1/6/2026, 1 credito AI = 0,01 $, reset il 1° UTC): Pro 1.500/mese, Pro+ 7.000, Max 20.000, Business 1.900/utente pool, Enterprise 3.900/utente pool, Free quota chat/completions da endpoint account (tipicamente 200 chat + 2.000 completions). Piani annuali Pro/Pro+ pre-switch restano a premium requests (300/1.500) fino a rinnovo: usa piano `legacyPro`/`legacyProPlus`.
 
 ## Come si aggiornano i limiti dei piani
 
@@ -77,7 +77,7 @@ Le categorie breakdown sono **Planning, Ricerche, Programmazione, Debug, Progett
 
 ![Selezione Router 60s Tech](images/router-60s-tech.png)
 
-Status bar default esteso: `● Copilot Pro 62% · oggi 126% · trend 88%`; Free: `● Copilot Free · completions 62% · 760 rimasti · trend 88%` (chat quota in tooltip/dashboard se disponibile). Piano da settings/entitlement con fonte dichiarata in tooltip; formato compatto/esteso in `copilotCredits.statusBarFormat`.
+Status bar AI sempre con percentuale mese + trend/proiezione fine mese: esteso `● Copilot Pro 62% · oggi 126% · trend 88%`, compatto `● Copilot Pro 62% · trend 88%` (oggi nel tooltip, per evitare troncamenti). Free ha due indicatori separati: `● 🤖 Copilot Free 4% · trend 12%` e `● ⌨ Copilot Free · completions 5% · 1900 rimasti · trend 15%`. Piano default `auto`: rilevato da account GitHub (`access_type_sku` prima di `copilot_plan`; `individual` ambiguo non diventa Pro), fallback prudente Free se premium assente + chat ≤200 + completions 2000; piano manuale diverso da `auto` rispettato. Selettore chat corrente mostra solo provider+piano per non duplicare %/trend dell'indicatore AI principale.
 
 Free: due icone separate in status bar, 🤖 modelli/chat e ⌨ completions, colori 85/95 indipendenti, tooltip separati, click 🤖 apre Modelli e task dedicato, click ⌨ apre Autocompletamento dedicato. Quota modelli non dichiarata/snapshot assente = `n/d`, mai percentuale inventata. Piani pagati: completions illimitato nascosto salvo `copilotCredits.showCompletionsStatusBar`. Nel Free anche le completions mostrano data probabile di esaurimento in icona ⌨/tooltip, dashboard e finestra Autocompletamento solo quando il trend completions supera il 100% e la data calcolata cade prima del reset/scadenza piano; se cade al reset o dopo, nessuna data di esaurimento.
 
