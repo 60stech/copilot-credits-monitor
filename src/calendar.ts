@@ -168,10 +168,17 @@ function esc(s: string): string {
 }
 
 export type CalendarView='planning'|'credits'|'both';
-export interface DayCreditUsage{date:string;credits:number|null;completions?:number|null;budget?:number|null;completionsBudget?:number|null;source?:string;estimated?:boolean;providerDetails?:string;taskDetails?:string;unattributedCredits?:number;lowerBound?:boolean}
+export interface DayCreditUsage{date:string;credits:number|null;completions?:number|null;budget?:number|null;completionsBudget?:number|null;source?:string;estimated?:boolean;providerDetails?:string;taskDetails?:string;unattributedCredits?:number;lowerBound?:boolean;estimatedLabel?:string}
 export function usagePercent(credits:number|null|undefined,budget:number|null|undefined):number|null{return credits==null||!budget||budget<=0?null:credits/budget*100}
 export function usageColor(percent:number|null,orangeAbove=85,redAbove=95):string{return percent===null?'#6e7681':percent>redAbove?'#f85149':percent>orangeAbove?'#d29922':'#3fb950'}
 export interface CalendarSummary {
+  monthUsedCredits?: number;
+  todayDetectedCredits?: number;
+  todayCredits?: number;
+  unattributedCredits?: number;
+  manualAttributionCredits?: number;
+  distributedCredits?: number;
+  attributionMode?: string;
   periodWorkdays: number;
   dailyBudgetBase: number;
   avgPerWorkdayElapsed: number;
@@ -200,7 +207,7 @@ export function renderCalendarHtml(opts: {
     const iso = date.getDay() === 0 ? 7 : date.getDay();
     const type: DayType = marks[k] ?? (workdays.includes(iso) ? 'lavorativo' : 'non-lavorativo');
     const lang0=opts.language??'it'; const view0=opts.view??'planning'; const u=opts.usage?.[k]; const pct=usagePercent(u?.credits,u?.budget); const cpct=usagePercent(u?.completions,u?.completionsBudget);
-    const unattributed=u?.unattributedCredits??0; const creditText=!u||u.credits===null?`— ${t(lang0,'absent')}`:`${u.lowerBound?'≥':''}${u.credits.toFixed(1).replace('.',lang0==='it'?',':'.')} ${t(lang0,'credits')}${pct===null?'':` · ${pct.toFixed(0)}%`}${unattributed>0?`<br>+${unattributed.toFixed(1).replace('.',lang0==='it'?',':'.')} ${lang0==='en'?'unattributed before first snapshot':'non attribuiti prima del primo snapshot'}`:''}`;
+    const unattributed=u?.unattributedCredits??0; const creditText=!u||u.credits===null?`— ${t(lang0,'absent')}`:`${u.lowerBound?'≥':''}${u.credits.toFixed(1).replace('.',lang0==='it'?',':'.')} ${t(lang0,'credits')}${pct===null?'':` · ${pct.toFixed(0)}%`}${unattributed>0?`<br>+${unattributed.toFixed(1).replace('.',lang0==='it'?',':'.')} ${lang0==='en'?'unattributed before first snapshot':'non attribuiti prima del primo snapshot'}`:''}${u.estimatedLabel?`<br>${u.estimatedLabel}`:''}`;
     const compText=u?.completions==null?'':`<br>⌨ ${u.completions.toFixed(0)} ${t(lang0,'completions')}${cpct===null?'':` · ${cpct.toFixed(0)}%`}`;
     const detail=u?` ${t(lang0,'creditsConsumed')}: ${u.credits===null?t(lang0,'absent'):`${u.lowerBound?'≥':''}${u.credits.toFixed(1)} rilevati`}${unattributed>0?`, ${unattributed.toFixed(1)} non attribuiti prima del primo snapshot`:''}${pct===null?'':`, ${t(lang0,'dailyBudgetUse')} ${pct.toFixed(1)}%`}${u.completions==null?'':`, ${t(lang0,'completions')} ${u.completions}`}${u.source?`, ${t(lang0,'source')} ${u.source}`:''}${u.estimated?` (${t(lang0,'estimated')})`:''}${u.providerDetails?`. ${t(lang0,'provider')}: ${u.providerDetails}`:''}${u.taskDetails?`. ${t(lang0,'task')}: ${u.taskDetails}`:''}.`:` ${t(lang0,'creditsConsumed')}: ${t(lang0,'absent')}.`;
     const label = `${d} ${MONTHS_IT[month0]} ${year}: ${dayTypeLabel(type, permessoHours[k], workdayHours)}, ${dayScheduleLabel(daySchedules[k])}${holidays[k] ? ` (${holidays[k]})` : ''}.${detail} ${view0==='credits'?'':lang0==='en'?'Activate to apply selected type.':'Attiva per applicare il tipo selezionato.'}`;
@@ -226,6 +233,7 @@ button:focus-visible{outline:3px solid #4da3ff;outline-offset:2px}.paint[aria-pr
 <div class="toolbar"><label>${t(lang,'calendarView')} <select id="calendarView" aria-label="${t(lang,'calendarView')}"><option value="planning" ${(opts.view??'planning')==='planning'?'selected':''}>${t(lang,'planning')}</option><option value="credits" ${opts.view==='credits'?'selected':''}>${t(lang,'creditsConsumed')}</option><option value="both" ${opts.view==='both'?'selected':''}>${t(lang,'both')}</option></select></label></div>
 <div class="legend" aria-label="Legenda">${DAY_TYPES.map((x)=>`<span><i style="background:${COLORS[x]}"></i>${lang==='en'?t(lang,x==='lavorativo'?'workday':x==='festivita'?'holiday':x==='ferie'?'vacation':x==='permesso'?'leave':'nonWorkday'):DAY_TYPE_LABELS[x]}</span>`).join('')}<span><i style="background:#3fb950"></i>≤${opts.orangeAbove??85}%</span><span><i style="background:#d29922"></i>&gt;${opts.orangeAbove??85}%</span><span><i style="background:#f85149"></i>&gt;${opts.redAbove??95}%</span><span><i style="background:#6e7681"></i>${t(lang,'absent')}</span></div>
 <p class="muted">Seleziona un tipo, poi clicca i giorni (o Tab + Invio/Spazio). Clicca di nuovo un giorno già marcato con lo stesso tipo per tornare a Giorno lavorativo; oppure seleziona Giorno lavorativo e clicca il giorno. Festività, ferie e non lavorativi peso 0, lavorativo peso 1. Permesso: indica le ore, peso = 1 - ore/ore giornata standard (qualsiasi ora: 1h lascia 7h, 2h lascia 6h, 4h lascia 4h su giornata da 8h); vecchie marcature permesso senza ore = giornata intera dichiarata. Giorni lavorativi pesati decimali ridistribuiscono subito budget giorno, media trend, data esaurimento e guardrail. Salvataggio in settings e SQLite.</p>
+${s && s.monthUsedCredits !== undefined ? `<div class="summary" aria-live="polite"><strong>Coerenza crediti mese:</strong> usati mese ${s.monthUsedCredits.toFixed(1).replace('.', lang==='it'?',':'.')} · rilevati oggi ${s.unattributedCredits && s.unattributedCredits > 0 ? '≥' : ''}${(s.todayDetectedCredits ?? 0).toFixed(1).replace('.', lang==='it'?',':'.')}${s.manualAttributionCredits && s.manualAttributionCredits > 0 ? ` · attribuiti manualmente a oggi (stimato/manuale) ${s.manualAttributionCredits.toFixed(1).replace('.', lang==='it'?',':'.')} · oggi totale ${(s.todayCredits ?? 0).toFixed(1).replace('.', lang==='it'?',':'.')}` : ''} · non attribuiti ${(s.unattributedCredits ?? 0).toFixed(1).replace('.', lang==='it'?',':'.')}. I non attribuiti sono crediti usati prima del primo snapshot/baseline. Default: ripartiti sui giorni lavorati senza dato, pesati per ore lavorabili (weekend/festivi/ferie esclusi, permessi proporzionali), celle marcate stimato · dato assente, somma esatta totale mese. Alternative: tutto alla data installazione/primo snapshot, oppure tutto a oggi. <label>Attribuzione non attribuiti <select id="attributionMode" aria-label="Attribuzione crediti non attribuiti"><option value="worked-absent" ${s.attributionMode==='worked-absent'||!s.attributionMode?'selected':''}>Giorni lavorati senza dato</option><option value="installation-date" ${s.attributionMode==='installation-date'?'selected':''}>Data installazione</option><option value="today" ${s.attributionMode==='today'?'selected':''}>Oggi</option></select></label> <button type="button" id="attributeToday">Attribuisci a oggi</button> ${s.manualAttributionCredits && s.manualAttributionCredits > 0 ? '<button type="button" id="undoAttribution">Annulla attribuzione a oggi</button>' : ''}</div>` : ''}
 <div class="toolbar"><label>Ore permesso <input id="permessoHours" type="number" min="0" max="${workdayHours}" step="0.5" value="4" aria-label="Ore di permesso da applicare"></label>
 <label>Ore giornata standard <input id="workdayHours" type="number" min="0.5" max="24" step="0.5" value="${workdayHours}" aria-label="Ore giornata standard"></label>
 <button type="button" id="saveWorkdayHours">Salva ore giornata</button><span id="hoursError" role="alert"></span></div>
@@ -272,6 +280,9 @@ document.querySelectorAll('.day').forEach((b) => b.addEventListener('click', () 
   error.textContent = '';
   vscode.postMessage({ type: 'mark', date: b.dataset.date, dayType: nextType, permessoHours: nextType === 'permesso' ? hours : null, workdayHours: standard });
 }));
+document.getElementById('attributeToday')?.addEventListener('click', () => vscode.postMessage({ type: 'attributeUnattributedToday' }));
+document.getElementById('attributionMode')?.addEventListener('change', (e) => vscode.postMessage({ type: 'attributionMode', mode: e.target.value }));
+document.getElementById('undoAttribution')?.addEventListener('click', () => vscode.postMessage({ type: 'undoAttributionToday' }));
 document.getElementById('saveWorkdayHours').addEventListener('click', () => {
   const standard = Number(document.getElementById('workdayHours').value);
   if (!Number.isFinite(standard) || standard <= 0 || standard > 24) { document.getElementById('hoursError').textContent = 'Ore giornata invalide: valore maggiore di 0 e massimo 24.'; return; }

@@ -3,8 +3,10 @@ import { computePacing, usageIndicator, PLAN_CREDITS, dateKey, formatExhaustion,
 import { resolveTimeZone, dateKeyInTimeZone, toZonedPseudo, timeZoneLabel, isValidTimeZone, COMMON_TIME_ZONES, systemTimeZone } from './timezone';
 import { resolveLanguage, t, UiLanguage } from './i18n';
 import { fetchQuota, QuotaResult } from './quota';
-import { Snapshot, usedOnDay, dailySeries, pruneSnapshots, deltaOnDay } from './snapshots';
-import { parseUsageCsv, breakdownFromRows, Breakdown } from './csv';
+import { Snapshot, usedOnDay, dailySeries, pruneSnapshots, deltaOnDay, monthAttribution, MonthAttribution, distributeUnattributed, UnattributedMode, snapshotDayKey } from './snapshots';
+import { parseUsageCsv, breakdownFromRows, Breakdown, UsageRow } from './csv';
+import { buildEstimatedAttribution, EstimatedAttribution, ESTIMATED_SOURCE } from './modelAttribution';
+import { fetchOfficialAiUsage } from './githubUsage';
 import { renderDashboard, DashboardView } from './dashboard';
 import { PlansConfig, fetchRemotePlans, resolveLimit, planLimitChange, resolveOllamaIncludedUsd } from './plans';
 import { aggregateDays, aggregateMonths, historyToCsv, backfillDays, mergeDays, DayUsage } from './history';
@@ -24,7 +26,7 @@ import { CompletionsProvider, formatChatIndicator, formatCompletionsIndicator, c
 import { AiStatusKind, effectiveOllamaCloudPlan, resolveAiStatusKind } from './statusProvider';
 import * as path from 'path';
 import * as os from 'os';
-import { DayMarks, DayType, MarkChange, PermessoHours, normalizeDayMarks, normalizePermessoHours, normalizeWorkdayHours, validatePermessoHours, dayWeights, nonWorkingDates, applyMark, applyPermessoHours, undoMark, undoPermessoHours, resetMonthMarks, resetMonthPermessoHours, suggestMonthMarks, renderCalendarHtml, CalendarView, DayCreditUsage, DaySchedules, DaySchedule, normalizeDaySchedules, validateDaySchedule, dayWorkHoursMap } from './calendar';
+import { DayMarks, DayType, MarkChange, PermessoHours, normalizeDayMarks, normalizePermessoHours, normalizeWorkdayHours, validatePermessoHours, dayWeights, nonWorkingDates, applyMark, applyPermessoHours, undoMark, undoPermessoHours, resetMonthMarks, resetMonthPermessoHours, suggestMonthMarks, renderCalendarHtml, CalendarView, italianHolidays, DayCreditUsage, DaySchedules, DaySchedule, normalizeDaySchedules, validateDaySchedule, dayWorkHoursMap } from './calendar';
 import { resolveWorkSchedule } from './pacing';
 
 const SNAP_KEY = 'copilotCredits.snapshots';
@@ -46,6 +48,10 @@ const SESSION_PROVIDER_MAP_KEY = 'copilotCredits.sessionProviderMap';
 const OLLAMA_SECRET_KEY = 'copilotCredits.ollamaApiKey';
 const LAST_OLLAMA_CLOUD_PLAN_KEY = 'copilotCredits.lastOllamaCloudPlan';
 const ROUTER_USER_PROMPT_DISMISSED_KEY = 'copilotCredits.routerUserPromptDismissed';
+const PENDING_ESTIMATED_KEY = 'copilotCredits.pendingEstimatedBreakdown';
+const GITHUB_PAT_SECRET_KEY = 'copilotCredits.githubPatPlanRead';
+const OFFICIAL_SYNC_STATE_KEY = 'copilotCredits.officialSyncState';
+const MANUAL_ATTRIBUTION_KEY = 'copilotCredits.manualAttributionToday';
 
 let statusBar: vscode.StatusBarItem;
 let completionsStatusBar: vscode.StatusBarItem;
@@ -136,7 +142,7 @@ function currentChat(context: vscode.ExtensionContext): { current: CurrentChatMo
 function routerPlanFor(context: vscode.ExtensionContext, projected = 0) {
   const current = currentChat(context).current;
   const useOllama = providerMode() === 'ollama' || providerForMode(current.provider) === 'ollama';
-  const breakdown = context.globalState.get<Breakdown | null>(useOllama ? OLLAMA_BREAKDOWN_KEY : BREAKDOWN_KEY, null);
+  const breakdown = useOllama ? context.globalState.get<Breakdown | null>(OLLAMA_BREAKDOWN_KEY, null) : liveCopilotBreakdown(context);
   return buildRouterPlan(cfg().get<RouterPresetName>('routerPreset', 'Bilanciato'), {
     economyModel: useOllama ? cfg().get<string>('ollamaRouterEconomyModel', 'glm-5.3-flash:cloud') : cfg().get<string>('routerEconomyModel', 'Claude Haiku 4.5'),
     premiumModel: useOllama ? cfg().get<string>('ollamaRouterPremiumModel', 'glm-5.3:cloud') : cfg().get<string>('routerPremiumModel', 'Claude Sonnet 4.5'),
@@ -210,6 +216,39 @@ async function getToken(): Promise<string | null> {
   return session?.accessToken ?? null;
 }
 
+
+/** Breakdown live mese corrente da SQLite (stime delta + CSV ufficiale riconciliato). */
+function liveCopilotBreakdown(context: vscode.ExtensionContext): Breakdown | null {
+  const month = todayKey().slice(0, 7);
+  const pending = context.globalState.get<EstimatedAttribution[]>(PENDING_ESTIMATED_KEY, [])
+    .filter((r) => r.month === month);
+  const dbRows = creditsDb?.breakdownRows('copilot', month) ?? [];
+  const rows: UsageRow[] = dbRows.map((r) => ({
+    date: r.date, model: r.model, task: r.task, credits: r.credits,
+    classificationSource: (r.classificationSource as UsageRow['classificationSource']) ?? 'unclassified',
+    sourceKind: r.source === ESTIMATED_SOURCE ? 'estimated' : 'official',
+    timestamp: r.timestamp ?? undefined,
+  }));
+  for (const r of pending) {
+    if (!dbRows.some((d) => d.timestamp === r.timestamp && d.model === r.model && d.credits === r.credits)) {
+      rows.push({ date: r.date, model: r.model, task: r.task, credits: r.credits, classificationSource: r.classificationSource, sourceKind: 'estimated', timestamp: r.timestamp });
+    }
+  }
+  if (!rows.length) return context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null);
+  return breakdownFromRows(rows, 'Stima live da delta refresh (modello/task correnti) + CSV ufficiale riconciliato quando importato');
+}
+
+async function flushPendingEstimated(context: vscode.ExtensionContext): Promise<void> {
+  if (!creditsDb) return;
+  const pending = context.globalState.get<EstimatedAttribution[]>(PENDING_ESTIMATED_KEY, []);
+  if (!pending.length) return;
+  const remaining: EstimatedAttribution[] = [];
+  for (const r of pending) {
+    try { creditsDb.insertEstimatedBreakdown(r, 'copilot'); } catch { remaining.push(r); }
+  }
+  await context.globalState.update(PENDING_ESTIMATED_KEY, remaining);
+}
+
 async function refresh(context: vscode.ExtensionContext, interactive = false): Promise<void> {
   if (providerMode() === 'ollama') {
     await refreshOllama(context, interactive);
@@ -233,7 +272,31 @@ async function refresh(context: vscode.ExtensionContext, interactive = false): P
     await context.globalState.update(LAST_QUOTA_KEY, quota);
     if (quota.premium) {
       const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
-      snaps.push({ at: new Date().toISOString(), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement });
+      const prevSnap = snaps.length ? snaps[snaps.length - 1] : null;
+      const nowIso = new Date().toISOString();
+      // Attribuzione stimata durante il lavoro: delta quota attribuito a
+      // modello/task correnti noti; sconosciuto = Non classificato.
+      const current = currentChat(context).current;
+      const estimated = buildEstimatedAttribution({
+        prev: prevSnap,
+        curr: { at: nowIso, remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? null },
+        current,
+        sessionCategory: context.globalState.get<string | null>(SESSION_CATEGORY_KEY, null),
+        tabTitle: vscode.window.tabGroups?.activeTabGroup?.activeTab?.label ?? null,
+        timeZone: uiTimeZone(),
+        classifyOptions: classifyOptions(context),
+      });
+      if (estimated) {
+        if (creditsDb) creditsDb.insertEstimatedBreakdown(estimated, 'copilot');
+        else {
+          const pending = context.globalState.get<EstimatedAttribution[]>(PENDING_ESTIMATED_KEY, []);
+          if (!pending.some((r) => r.attributionKey === estimated.attributionKey)) {
+            await context.globalState.update(PENDING_ESTIMATED_KEY, [...pending, estimated].slice(-500));
+          }
+        }
+      }
+      await flushPendingEstimated(context);
+      snaps.push({ at: nowIso, remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? null });
       const pruned = pruneSnapshots(snaps, 400);
       await context.globalState.update(SNAP_KEY, pruned);
       creditsDb?.insertSnapshot({ timestamp: new Date().toISOString(), plan: effectiveCopilotPlan().plan, quotaType: 'premium', used: Math.max(0, quota.premium.entitlement - quota.premium.remaining), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? undefined, source: 'endpoint-quota' });
@@ -256,6 +319,7 @@ async function refresh(context: vscode.ExtensionContext, interactive = false): P
   }
   if (providerMode() === 'both') await refreshOllama(context, interactive);
   updateStatusBar(context);
+  void syncOfficialUsage(context).then(() => updateStatusBar(context)).catch(() => undefined);
 }
 
 function ollamaEntitlementCents(planOverride?: string): { cents: number; remainingCents: number; usedTodayCents: number | undefined; label: string; sourceLabel: string } {
@@ -410,6 +474,81 @@ async function savePermessoHours(hours: PermessoHours): Promise<void> {
 let calendarPanel: vscode.WebviewPanel | undefined;
 let calendarOffset = 0;
 let calendarView: CalendarView = 'planning';
+
+function manualAttributionToday(context: vscode.ExtensionContext): number {
+  const today = todayKey();
+  const fromDb = creditsDb?.manualAttribution(today) ?? 0;
+  if (fromDb > 0) return fromDb;
+  const stored = context.globalState.get<{ date: string; credits: number } | null>(MANUAL_ATTRIBUTION_KEY, null);
+  return stored?.date === today ? Math.max(0, stored.credits) : 0;
+}
+
+type MonthAttributionFull = MonthAttribution & { distributed: Record<string, number>; mode: UnattributedMode; distributable: number };
+function attributionMode(context: vscode.ExtensionContext): UnattributedMode {
+  const stored = context.globalState.get<string | null>('copilotCredits.unattributedAttributionMode', null);
+  const mode = stored ?? cfg().get<string>('unattributedAttributionMode', 'worked-absent');
+  return mode === 'installation-date' || mode === 'today' ? mode : 'worked-absent';
+}
+function currentMonthAttribution(context: vscode.ExtensionContext): MonthAttributionFull | null {
+  const premium = lastQuota?.premium;
+  if (!premium) return null;
+  const today = todayKey();
+  const month = today.slice(0, 7);
+  const usedMonth = Math.max(0, premium.entitlement - premium.remaining);
+  const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
+  const perDay = new Map<string, number>();
+  for (const d of mergeDays(aggregateDays(snaps, uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []))) {
+    if (d.day.startsWith(month)) perDay.set(d.day, Math.max(perDay.get(d.day) ?? 0, d.credits));
+  }
+  for (const d of creditsDb?.dailyUsageDetailed('copilot') ?? []) {
+    if (d.day.startsWith(month)) perDay.set(d.day, Math.max(perDay.get(d.day) ?? 0, d.credits));
+  }
+  const attributedDays = [...perDay.values()].reduce((sum, v) => sum + v, 0);
+  const todayDetected = perDay.get(today) ?? usedOnDay(snaps, today, uiTimeZone()) ?? 0;
+  const mode = attributionMode(context);
+  const manual = mode === 'today' ? Math.max(manualAttributionToday(context), Math.max(0, usedMonth - attributedDays)) : 0;
+  const base = monthAttribution({ usedMonth, attributedDays, todayDetected, manualAttribution: manual, month });
+  const distributable = base.unattributedCredits;
+  let distributed: Record<string, number> = {};
+  if (distributable > 0 && mode === 'installation-date') {
+    const firstSnap = [...snaps].sort((a, b) => a.at.localeCompare(b.at))[0];
+    const installDate = firstSnap ? snapshotDayKey(firstSnap.at, uiTimeZone()) : today;
+    distributed = { [installDate.startsWith(month) ? installDate : today]: distributable };
+  } else if (distributable > 0 && mode === 'worked-absent') {
+    const zoned = toZonedPseudo(new Date(), uiTimeZone());
+    const period = periodStart(context).date;
+    const startDay = period && period.slice(0, 7) === month ? Number(period.slice(8, 10)) : 1;
+    const marks = dayMarks(); const holidays = new Set([...cfg().get<string[]>('holidays', []), ...Object.keys(italianHolidays(zoned.getFullYear()))]);
+    const hoursMap = dayWorkHoursMap({ marks, permessoHours: permessoHours(), schedules: daySchedules(), standardHours: effectiveWorkdayHours(), workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: cfg().get<string[]>('holidays', []), from: new Date(zoned.getFullYear(), zoned.getMonth(), 1), to: zoned });
+    const todayDelta = deltaOnDay(snaps, today, uiTimeZone());
+    const absent: { date: string; weight: number }[] = [];
+    for (let d = startDay; d <= zoned.getDate(); d++) {
+      const date = `${month}-${String(d).padStart(2, '0')}`;
+      const known = perDay.has(date) && date !== today;
+      const todayAbsentBaseline = date === today && (!todayDelta || !todayDelta.hasBaseline);
+      if (known || (date === today && !todayAbsentBaseline)) continue;
+      const dt = new Date(zoned.getFullYear(), zoned.getMonth(), d);
+      const iso = dt.getDay() === 0 ? 7 : dt.getDay();
+      const type = marks[date];
+      let weight = hoursMap[date];
+      if (weight === undefined) weight = (!type || type === 'lavorativo') && cfg().get<number[]>('workdays', [1,2,3,4,5]).includes(iso) && !holidays.has(date) ? effectiveWorkdayHours() : 0;
+      if (weight > 0) absent.push({ date, weight });
+    }
+    distributed = distributeUnattributed(distributable, absent);
+    if (!Object.keys(distributed).length) distributed = { [today]: distributable };
+  }
+  const distributedTotal = Object.values(distributed).reduce((sum, v) => sum + v, 0);
+  return {
+    ...base,
+    distributed,
+    mode,
+    distributable,
+    unattributedCredits: Math.max(0, distributable - distributedTotal),
+    todayCredits: base.todayCredits + (distributed[today] ?? 0),
+    manualAttribution: mode === 'today' ? base.manualAttribution : 0,
+  };
+}
+
 function calendarUsage(context: vscode.ExtensionContext, budget: number | null): Record<string, DayCreditUsage> {
   const out: Record<string, DayCreditUsage> = {};
   const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
@@ -449,6 +588,27 @@ function calendarUsage(context: vscode.ExtensionContext, budget: number | null):
       out[day] = cur;
     }
   }
+  const coherence = currentMonthAttribution(context);
+  if (coherence) {
+    const today = todayKey();
+    for (const [date, share] of Object.entries(coherence.distributed)) {
+      const cur = out[date] ?? { date, credits: 0, budget, source: 'snapshot delta', estimated: true, providerDetails: 'Copilot' };
+      cur.credits = (date === today ? coherence.todayDetected : (cur.credits ?? 0)) + share;
+      cur.estimated = true;
+      cur.lowerBound = false;
+      cur.unattributedCredits = 0;
+      cur.estimatedLabel = coherence.mode === 'installation-date' ? 'stimato · data installazione' : 'stimato · dato assente';
+      cur.source = [cur.source, cur.estimatedLabel].filter(Boolean).join('+');
+      out[date] = cur;
+    }
+    const cur = out[today] ?? { date: today, credits: coherence.todayCredits, budget, source: 'snapshot delta', estimated: true, providerDetails: 'Copilot' };
+    if (!coherence.distributed[today]) cur.credits = coherence.todayCredits;
+    cur.unattributedCredits = coherence.unattributedCredits;
+    cur.lowerBound = coherence.unattributedCredits > 0;
+    cur.estimated = cur.estimated || coherence.unattributedCredits > 0 || coherence.manualAttribution > 0 || coherence.distributable > 0;
+    if (coherence.manualAttribution > 0) { cur.source = [cur.source, 'attribuzione manuale stimata a oggi'].filter(Boolean).join('+'); cur.estimatedLabel = 'stimato · attribuito a oggi'; }
+    out[today] = cur;
+  }
   const comp = lastQuota?.completions;
   const compBudget = comp && !comp.unlimited && comp.entitlement ? comp.entitlement / Math.max(1, currentPacing(context)?.pacing.periodWorkdays ?? 22) : null;
   for (const u of Object.values(out)) u.completionsBudget = compBudget;
@@ -459,10 +619,36 @@ function openCalendar(context: vscode.ExtensionContext, refreshQuota = true): vo
   if (!calendarPanel) {
     calendarPanel = vscode.window.createWebviewPanel('copilotCredits.calendar', t(uiLanguage(), 'calendar'), vscode.ViewColumn.One, { enableScripts: true });
     calendarPanel.onDidDispose(() => { calendarPanel = undefined; });
-    calendarPanel.webview.onDidReceiveMessage(async (msg: { type: string; view?: CalendarView; date?: string; dayType?: DayType; offset?: number; permessoHours?: number | null; workdayHours?: number; schedule?: DaySchedule }) => {
+    calendarPanel.webview.onDidReceiveMessage(async (msg: { type: string; mode?: string; view?: CalendarView; date?: string; dayType?: DayType; offset?: number; permessoHours?: number | null; workdayHours?: number; schedule?: DaySchedule }) => {
       const now = new Date();
       const zonedNow = toZonedPseudo(now, uiTimeZone()); const shown = new Date(zonedNow.getFullYear(), zonedNow.getMonth() + calendarOffset, 1);
-      if (msg.type === 'calendarView' && msg.view) { calendarView=msg.view; await context.globalState.update('copilotCredits.calendarView',calendarView); }
+      if (msg.type === 'attributionMode' && msg.mode) {
+        const mode = msg.mode === 'installation-date' || msg.mode === 'today' ? msg.mode : 'worked-absent';
+        await context.globalState.update('copilotCredits.unattributedAttributionMode', mode);
+        await cfg().update('unattributedAttributionMode', mode, vscode.ConfigurationTarget.Global);
+        vscode.window.showInformationMessage(`Copilot Credits: attribuzione non attribuiti: ${mode === 'worked-absent' ? 'giorni lavorati senza dato' : mode === 'installation-date' ? 'data installazione' : 'oggi'} (stimato, somma mese esatta).`);
+      } else if (msg.type === 'attributeUnattributedToday') {
+        const coherence = currentMonthAttribution(context);
+        if (!coherence || coherence.distributable <= 0) { vscode.window.showInformationMessage('Copilot Credits: nessun credito non attribuito da assegnare a oggi.'); return; }
+        const amount = coherence.distributable;
+        const confirm = await vscode.window.showWarningMessage(
+          `Attribuire a oggi ${amount.toFixed(1)} crediti non attribuiti? Marcatura stimata/manuale persistente: potrebbero essere di giorni precedenti. Oggi diventera' ${(coherence.todayCredits + amount).toFixed(1)} e i non attribuiti 0. Puoi annullare dal calendario.`,
+          { modal: true }, 'Attribuisci a oggi');
+        if (confirm !== 'Attribuisci a oggi') return;
+        const totalManual = manualAttributionToday(context) + amount;
+        await context.globalState.update('copilotCredits.unattributedAttributionMode', 'today');
+        await cfg().update('unattributedAttributionMode', 'today', vscode.ConfigurationTarget.Global);
+        await context.globalState.update(MANUAL_ATTRIBUTION_KEY, { date: todayKey(), credits: totalManual });
+        creditsDb?.saveManualAttribution(todayKey(), totalManual);
+        vscode.window.showInformationMessage(`Copilot Credits: ${amount.toFixed(1)} crediti attribuiti a oggi (stimato/manuale).`);
+      } else if (msg.type === 'undoAttributionToday') {
+        await context.globalState.update('copilotCredits.unattributedAttributionMode', 'worked-absent');
+        await cfg().update('unattributedAttributionMode', 'worked-absent', vscode.ConfigurationTarget.Global);
+        await context.globalState.update(MANUAL_ATTRIBUTION_KEY, null);
+        creditsDb?.saveManualAttribution(todayKey(), null);
+        vscode.window.showInformationMessage('Copilot Credits: attribuzione manuale a oggi annullata.');
+      }
+      else if (msg.type === 'calendarView' && msg.view) { calendarView=msg.view; await context.globalState.update('copilotCredits.calendarView',calendarView); }
       else if (msg.type === 'month') calendarOffset = msg.offset === 1 ? 1 : 0;
       else if ((msg.type === 'daySchedule' || msg.type === 'resetDaySchedule') && msg.date) {
         const beforeSchedule = daySchedules()[msg.date] ?? null;
@@ -548,6 +734,13 @@ function renderCalendarPanel(context: vscode.ExtensionContext): void {
     year: shown.getFullYear(), month0: shown.getMonth(), marks: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), daySchedules: daySchedules(),
     workdays: cfg().get<number[]>('workdays', [1, 2, 3, 4, 5]),
     summary: cur ? {
+      ...(currentMonthAttribution(context) ? {
+        monthUsedCredits: currentMonthAttribution(context)!.usedMonth,
+        todayDetectedCredits: currentMonthAttribution(context)!.todayDetected,
+        todayCredits: currentMonthAttribution(context)!.todayCredits,
+        unattributedCredits: currentMonthAttribution(context)!.unattributedCredits,
+        manualAttributionCredits: currentMonthAttribution(context)!.manualAttribution, distributedCredits: currentMonthAttribution(context)!.distributable, attributionMode: currentMonthAttribution(context)!.mode,
+      } : {}),
       periodWorkdays: cur.pacing.periodWorkdays,
       dailyBudgetBase: cur.pacing.dailyBudgetBase,
       avgPerWorkdayElapsed: cur.pacing.avgPerWorkdayElapsed,
@@ -1140,7 +1333,7 @@ function renderDashboardPanel(context: vscode.ExtensionContext, view: DashboardV
       pacing: computePacing({ entitlement: 0, remaining: 0, now: new Date(), timeZone: cfg().get<string>('timeZone', ''), language: uiLanguage() }), language: uiLanguage(), timeZone: uiTimeZone(),
       resetDate: null, fetchedAt: new Date().toISOString(), stale: true,
       error: lastError ?? 'Quota non letta: esegui «Copilot Credits: aggiorna».',
-      series: [], breakdown: null, sampleData: false, completions: lastQuota?.completions ?? null, chat: lastQuota?.chat ?? null, workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: excludedDates(), dayTypes: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), schedule: scheduleSettings(), daySchedules: daySchedules(), snapshots: context.globalState.get<Snapshot[]>(SNAP_KEY, []), movingAverageWorkHours: cfg().get<number>('movingAverageWorkHours', 8), periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source, orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95), ...ollamaDashboardData(context),
+      series: [], breakdown: liveCopilotBreakdown(context), sampleData: false, completions: lastQuota?.completions ?? null, chat: lastQuota?.chat ?? null, workdays: cfg().get<number[]>('workdays', [1,2,3,4,5]), holidays: excludedDates(), dayTypes: dayMarks(), permessoHours: permessoHours(), workdayHours: effectiveWorkdayHours(), schedule: scheduleSettings(), daySchedules: daySchedules(), snapshots: context.globalState.get<Snapshot[]>(SNAP_KEY, []), movingAverageWorkHours: cfg().get<number>('movingAverageWorkHours', 8), periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source, orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95), ...ollamaDashboardData(context), officialSyncStatus: context.globalState.get<OfficialSyncState | null>(OFFICIAL_SYNC_STATE_KEY, null)?.message ?? null,
     });
     return;
   }
@@ -1155,7 +1348,7 @@ function renderDashboardPanel(context: vscode.ExtensionContext, view: DashboardV
     stale: Boolean(lastQuota?.stale),
     error: lastError,
     series: dailySeries(cur.snaps, uiTimeZone()),
-    breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null),
+    breakdown: liveCopilotBreakdown(context),
     sampleData: false,
     completions: lastQuota?.completions ?? null,
     chat: lastQuota?.chat ?? null,
@@ -1164,11 +1357,11 @@ function renderDashboardPanel(context: vscode.ExtensionContext, view: DashboardV
     periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source,
     historyDays: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])),
     historyMonths: aggregateMonths(mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []))),
-    insights: buildInsights({ contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), days: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
+    insights: buildInsights({ contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: liveCopilotBreakdown(context), days: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
     orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95),
     guardrail: guardrailFor(context, cur.pacing.todayPercentOfBase),
-    calibration: buildCalibration({ breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null), entitlement: cur.entitlement, used: cur.pacing.used, workdaysRemainingAfterToday: cur.pacing.workdaysRemainingAfterToday, todayWeight: cur.pacing.todayWeight * (1 - cur.pacing.todayScheduleFraction), projectedMonthEnd: cur.pacing.projectedMonthEnd }),
-    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), language: uiLanguage(), timeZone: uiTimeZone(), ...ollamaDashboardData(context),
+    calibration: buildCalibration({ breakdown: liveCopilotBreakdown(context), entitlement: cur.entitlement, used: cur.pacing.used, workdaysRemainingAfterToday: cur.pacing.workdaysRemainingAfterToday, todayWeight: cur.pacing.todayWeight * (1 - cur.pacing.todayScheduleFraction), projectedMonthEnd: cur.pacing.projectedMonthEnd }),
+    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), language: uiLanguage(), timeZone: uiTimeZone(), ...ollamaDashboardData(context), officialSyncStatus: context.globalState.get<OfficialSyncState | null>(OFFICIAL_SYNC_STATE_KEY, null)?.message ?? null,
   });
 }
 
@@ -1296,7 +1489,9 @@ async function importCsv(context: vscode.ExtensionContext): Promise<void> {
   await context.globalState.update(HISTORY_DAYS_KEY, backfilled);
   const dbImport = creditsDb?.importBreakdown(rows, csvText);
   if (dbImport && !dbImport.imported) vscode.window.showInformationMessage('Copilot Credits: CSV gia importato in precedenza (dedup su hash file), nessuna duplicazione.');
-  vscode.window.showInformationMessage(`Copilot Credits: importate ${rows.length} righe, ${breakdown.total.toFixed(1)} crediti.${warnings.length ? ' ' + warnings.join(' ') : ''}`);
+  const live = liveCopilotBreakdown(context);
+  if (live) await context.globalState.update(BREAKDOWN_KEY, live);
+  vscode.window.showInformationMessage(`Copilot Credits: importate ${rows.length} righe CSV ufficiali, ${breakdown.total.toFixed(1)} crediti. Stime delta delle date coperte sostituite, nessun doppio conteggio.${warnings.length ? ' ' + warnings.join(' ') : ''}`);
   openDashboard(context, 'models');
 }
 
@@ -1350,6 +1545,8 @@ async function quickMenu(context: vscode.ExtensionContext): Promise<void> {
     { label: '$(calendar) Calendario festività/ferie/permessi', id: 'calendar' },
     { label: '$(gear) Settings VS Code (estensione)', id: 'vssettings' },
     { label: '$(cloud-upload) Importa CSV usage / backfill storico', id: 'csv' },
+    { label: '$(sync) Sincronizza dati ufficiali GitHub AI usage', id: 'officialSync' },
+    { label: '$(key) PAT GitHub Plan read (SecretStorage)', id: 'githubPat' },
     { label: '$(tag) Imposta categoria sessione', id: 'sessionCategory' },
     { label: '$(edit) Correggi categoria task', id: 'correctCategory' },
     { label: '$(unlock) Sblocca guardrail', id: 'unlock' },
@@ -1381,6 +1578,8 @@ async function quickMenu(context: vscode.ExtensionContext): Promise<void> {
   else if (picked.id === 'vssettings') await vscode.commands.executeCommand('workbench.action.openSettings', 'copilotCredits');
   else if (picked.id === 'refresh') await refresh(context, true);
   else if (picked.id === 'csv') await importCsv(context);
+  else if (picked.id === 'officialSync') { await syncOfficialUsage(context, true, true); updateStatusBar(context); }
+  else if (picked.id === 'githubPat') await setGitHubPatCommand(context);
   else if (picked.id === 'sessionCategory') await setSessionCategory(context);
   else if (picked.id === 'correctCategory') await correctCategory(context);
   else if (picked.id === 'unlock') await unlockGuardrailCommand(context);
@@ -1564,6 +1763,68 @@ async function setProviderCommand(context: vscode.ExtensionContext): Promise<voi
   if (!picked) return;
   await cfg().update('provider', picked.id, vscode.ConfigurationTarget.Global);
   await refresh(context, true);
+}
+
+
+interface OfficialSyncState { at: string; status: string; message: string; }
+let officialSyncRunning = false;
+
+async function syncOfficialUsage(context: vscode.ExtensionContext, interactive = false, force = false): Promise<void> {
+  if (officialSyncRunning) return;
+  if (!force && !cfg().get<boolean>('officialSyncEnabled', true)) return;
+  const hours = Math.max(1, cfg().get<number>('officialSyncHours', 6));
+  const prev = context.globalState.get<OfficialSyncState | null>(OFFICIAL_SYNC_STATE_KEY, null);
+  if (!force && prev && Date.now() - Date.parse(prev.at) < hours * 3600000) return;
+  officialSyncRunning = true;
+  try {
+    // 1) sessione GitHub VS Code; 2) PAT SecretStorage se sessione 403/vuota.
+    const sessionToken = await getToken();
+    let result = sessionToken ? await fetchOfficialAiUsage({ token: sessionToken }) : null;
+    if (!result || result.status === 'forbidden' || result.status === 'empty' || result.status === 'error') {
+      const pat = await context.secrets.get(GITHUB_PAT_SECRET_KEY);
+      if (pat) {
+        const patResult = await fetchOfficialAiUsage({ token: pat });
+        if (patResult.status === 'ok' || !result) result = patResult;
+        else if (result.status !== 'ok') result = patResult;
+      }
+    }
+    if (!result) {
+      result = { status: 'error', rows: [], message: 'Nessuna sessione GitHub VS Code e nessun PAT SecretStorage. Fallback: stima delta + CSV manuale.' };
+    }
+    if (result.status === 'ok' && result.rows.length) {
+      const month = todayKey().slice(0, 7);
+      creditsDb?.replaceOfficialApiBreakdown(month, result.rows);
+      const live = liveCopilotBreakdown(context);
+      if (live) await context.globalState.update(BREAKDOWN_KEY, live);
+    }
+    await context.globalState.update(OFFICIAL_SYNC_STATE_KEY, { at: new Date().toISOString(), status: result.status, message: result.message } satisfies OfficialSyncState);
+    if (interactive) {
+      if (result.status === 'ok') vscode.window.showInformationMessage(`Copilot Credits: ${result.message}`);
+      else vscode.window.showWarningMessage(`Copilot Credits: ${result.message} Comando guidato: «Copilot Credits: imposta PAT GitHub (Plan read, SecretStorage)».`);
+    }
+  } finally {
+    officialSyncRunning = false;
+  }
+}
+
+async function setGitHubPatCommand(context: vscode.ExtensionContext): Promise<void> {
+  const choice = await vscode.window.showInformationMessage(
+    'Crea un fine-grained PAT GitHub con permesso account «Plan» (read) soltanto, poi incollalo qui: salvato solo in VS Code SecretStorage, mai settings/log/SQLite/chat.',
+    'Apri creazione PAT GitHub', 'Ho già il PAT');
+  if (!choice) return;
+  if (choice.startsWith('Apri')) {
+    await vscode.env.openExternal(vscode.Uri.parse('https://github.com/settings/personal-access-tokens/new'));
+  }
+  const pat = await vscode.window.showInputBox({
+    prompt: 'Fine-grained PAT GitHub con permesso account Plan (read). Salvato solo in SecretStorage VS Code.',
+    password: true, ignoreFocusOut: true,
+    validateInput: (v) => v.trim().length >= 20 ? null : 'PAT troppo corto',
+  });
+  if (!pat) return;
+  await context.secrets.store(GITHUB_PAT_SECRET_KEY, pat.trim());
+  vscode.window.showInformationMessage('Copilot Credits: PAT GitHub salvato in SecretStorage. Avvio sync ufficiale.');
+  await syncOfficialUsage(context, true, true);
+  updateStatusBar(context);
 }
 
 async function setOllamaApiKeyCommand(context: vscode.ExtensionContext): Promise<void> {
@@ -1754,6 +2015,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('copilotCredits.openModels', () => openDashboard(context, 'models')),
     vscode.commands.registerCommand('copilotCredits.openCompletions', () => openDashboard(context, 'completions')),
     vscode.commands.registerCommand('copilotCredits.importCsv', () => importCsv(context)),
+    vscode.commands.registerCommand('copilotCredits.syncOfficialUsage', async () => { await syncOfficialUsage(context, true, true); updateStatusBar(context); }),
+    vscode.commands.registerCommand('copilotCredits.setGitHubPat', () => setGitHubPatCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.clearGitHubPat', async () => { await context.secrets.delete(GITHUB_PAT_SECRET_KEY); vscode.window.showInformationMessage('Copilot Credits: PAT GitHub rimosso da SecretStorage.'); }),
     vscode.commands.registerCommand('copilotCredits.setPlan', () => setPlan()),
     vscode.commands.registerCommand('copilotCredits.quickMenu', () => quickMenu(context)),
     vscode.commands.registerCommand('copilotCredits.openSettings', () => guidedSettings(context)),

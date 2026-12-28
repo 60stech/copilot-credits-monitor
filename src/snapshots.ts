@@ -5,6 +5,7 @@ export interface Snapshot {
   at: string; // ISO
   remaining: number;
   entitlement: number;
+  resetDate?: string | null;
 }
 
 export function snapshotDayKey(at: string, timeZone?: string): string {
@@ -60,4 +61,64 @@ export function dailySeries(snapshots: Snapshot[], timeZone?: string): { day: st
 export function pruneSnapshots(snapshots: Snapshot[], keepDays = 120, now = new Date()): Snapshot[] {
   const cutoff = new Date(now.getTime() - keepDays * 86400000).toISOString();
   return snapshots.filter((s) => s.at >= cutoff).slice(-5000);
+}
+
+export interface MonthAttribution {
+  month: string;
+  usedMonth: number;
+  attributedDays: number;
+  todayDetected: number;
+  manualAttribution: number;
+  todayCredits: number;
+  unattributedCredits: number;
+}
+
+/**
+ * Coerenza mese: usati mese (entitlement-remaining, decimali preservati)
+ * = attribuito ai giorni + attribuzione manuale a oggi + non attribuiti.
+ * Esempio Free: used 11.1, primo snapshot remaining 188.9, oggi rilevati 0
+ * -> non attribuiti 11.1; poi remaining 186.9 -> oggi >=2.0, non attr. 9.1.
+ * Con attribuzione manuale 11.1: oggi 11.1, non attribuiti 0; refresh con
+ * delta 2 somma senza duplicare: oggi 13.1.
+ */
+export function monthAttribution(opts: {
+  usedMonth: number;
+  attributedDays: number;
+  todayDetected: number;
+  manualAttribution?: number;
+  month: string;
+}): MonthAttribution {
+  const usedMonth = Math.max(0, opts.usedMonth);
+  const attributedDays = Math.max(0, opts.attributedDays);
+  const manualRaw = Math.max(0, opts.manualAttribution ?? 0);
+  // Se CSV/API attribuiscono poi quei crediti a giorni reali, la manuale
+  // si riduce da sola: mai doppio conteggio.
+  const manualAttribution = Math.min(manualRaw, Math.max(0, usedMonth - attributedDays));
+  const unattributedCredits = Math.max(0, usedMonth - attributedDays - manualAttribution);
+  return {
+    month: opts.month,
+    usedMonth,
+    attributedDays,
+    todayDetected: Math.max(0, opts.todayDetected),
+    manualAttribution,
+    todayCredits: Math.max(0, opts.todayDetected) + manualAttribution,
+    unattributedCredits,
+  };
+}
+
+export type UnattributedMode = 'worked-absent' | 'installation-date' | 'today';
+
+/** Ripartisce total sui giorni pesati, somma esatta (ultimo giorno resto). */
+export function distributeUnattributed(total: number, days: { date: string; weight: number }[]): Record<string, number> {
+  const eligible = days.filter((d) => d.weight > 0);
+  const out: Record<string, number> = {};
+  if (total <= 0 || !eligible.length) return out;
+  const weightSum = eligible.reduce((sum, d) => sum + d.weight, 0);
+  let assigned = 0;
+  eligible.forEach((d, i) => {
+    const share = i === eligible.length - 1 ? total - assigned : total * d.weight / weightSum;
+    out[d.date] = share;
+    assigned += share;
+  });
+  return out;
 }

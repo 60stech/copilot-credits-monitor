@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 const MIGRATIONS: string[] = [`
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS monthly_breakdown (
   month TEXT NOT NULL, model TEXT, task TEXT, credits REAL,
   requests INTEGER, tokens INTEGER, source TEXT
 );
-CREATE TABLE IF NOT EXISTS imports (
+CREATE TABLE IF NOT EXISTS manual_attributions(date TEXT PRIMARY KEY, credits REAL NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS imports (
   file_hash TEXT PRIMARY KEY, imported_at TEXT NOT NULL, rows INTEGER
 );
 CREATE TABLE IF NOT EXISTS plans_cache (
@@ -110,6 +111,12 @@ ALTER TABLE router_applications ADD COLUMN provider TEXT NOT NULL DEFAULT 'copil
 CREATE INDEX IF NOT EXISTS idx_snapshots_provider ON snapshots(provider,timestamp);
 CREATE INDEX IF NOT EXISTS idx_daily_provider ON daily_usage(provider,date);
 CREATE INDEX IF NOT EXISTS idx_breakdown_provider ON breakdown(provider,month);
+`, `
+-- v10: attribuzione stimata live da delta refresh: timestamp e chiave dedupe.
+ALTER TABLE breakdown ADD COLUMN timestamp TEXT;
+ALTER TABLE breakdown ADD COLUMN attribution_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_breakdown_attribution_key ON breakdown(attribution_key) WHERE attribution_key IS NOT NULL;
+ALTER TABLE monthly_breakdown ADD COLUMN timestamp TEXT;
 `];
 
 export class CreditsDb {
@@ -161,26 +168,66 @@ export class CreditsDb {
     this.save();
   }
 
-  /** Import CSV con dedup su hash file. Mesi passati -> aggregato mensile, mese corrente -> giornaliero. */
+  /**
+   * Import CSV ufficiale con dedup su hash file. Riconciliazione: le stime
+   * delta-refresh delle date/mesi coperti dal CSV vengono sostituite dai
+   * dati ufficiali, mai sommate (niente doppio conteggio totale/giorni).
+   * Mesi passati -> aggregato mensile, mese corrente -> giornaliero.
+   */
   importBreakdown(rows: { date: string; model: string; task: string; credits: number; classificationSource?: string }[], fileContent: string, now = new Date(), provider = 'copilot'): { imported: boolean; rows: number } {
     const hash = crypto.createHash('sha256').update(fileContent).digest('hex');
     const seen = this.db.exec('SELECT file_hash FROM imports WHERE file_hash=?', [hash]);
     if (seen.length && seen[0].values.length) return { imported: false, rows: 0 };
     const currentMonth = now.toISOString().slice(0, 7);
+    const quotaType = provider === 'copilot' ? 'premium' : `${provider}-credits`;
+    const csvDates = new Set<string>();
+    const csvMonths = new Set<string>();
+    const perDate = new Map<string, number>();
+    const perMonth = new Map<string, number>();
+    for (const r of rows) {
+      const m = r.date.match(/(\d{4}-\d{2}-\d{2})/);
+      const month = m ? m[1].slice(0, 7) : currentMonth;
+      csvMonths.add(month);
+      perMonth.set(month, (perMonth.get(month) ?? 0) + r.credits);
+      if (m) { csvDates.add(m[1]); perDate.set(m[1], (perDate.get(m[1]) ?? 0) + r.credits); }
+    }
+    // Sostituisci stime coperte: giornaliere per data, mensili per mese passato.
+    for (const date of csvDates) {
+      this.db.run("DELETE FROM breakdown WHERE provider=? AND source='stima-delta-refresh' AND date=?", [provider, date]);
+    }
+    for (const month of csvMonths) {
+      if (month < currentMonth) {
+        const est = this.query<{ total: number | null }>(
+          "SELECT SUM(credits) AS total FROM monthly_breakdown WHERE provider=? AND month=? AND source='stima-delta-refresh'", [provider, month]);
+        const estimatedTotal = est[0]?.total ?? 0;
+        this.db.run("DELETE FROM monthly_breakdown WHERE provider=? AND month=? AND source='stima-delta-refresh'", [provider, month]);
+        if (estimatedTotal > 0) {
+          this.db.run('UPDATE monthly_usage SET used_total=MAX(0, used_total-?) WHERE month=? AND quota_type=? AND provider=?',
+            [estimatedTotal, month, quotaType, provider]);
+        }
+      }
+    }
     for (const r of rows) {
       const m = r.date.match(/(\d{4}-\d{2}-\d{2})/);
       const month = m ? m[1].slice(0, 7) : currentMonth;
       if (month < currentMonth) {
-        this.db.run('INSERT INTO monthly_breakdown(month,model,task,credits,requests,tokens,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?,?,?)',
-          [month, r.model, r.task, r.credits, null, null, 'csv-import', r.task, r.classificationSource ?? 'unclassified', provider]);
+        this.db.run('INSERT INTO monthly_breakdown(month,model,task,credits,requests,tokens,source,task_category,classification_source,provider,timestamp) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          [month, r.model, r.task, r.credits, null, null, 'csv-import', r.task, r.classificationSource ?? 'unclassified', provider, now.toISOString()]);
+      } else {
+        this.db.run('INSERT INTO breakdown(date,month,model,task,credits,source,task_category,classification_source,provider,timestamp) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          [m ? m[1] : null, month, r.model, r.task, r.credits, 'csv-import', r.task, r.classificationSource ?? 'unclassified', provider, now.toISOString()]);
+      }
+    }
+    // Totali giorno/mese ufficiali: MAX col delta snapshot noto, mai somma doppia.
+    for (const [date, total] of perDate) {
+      if (date.slice(0, 7) >= currentMonth) this.upsertDailyMaxQuiet(date, quotaType, total, provider);
+    }
+    for (const [month, total] of perMonth) {
+      if (month < currentMonth) {
         this.db.run(
           `INSERT INTO monthly_usage(month,quota_type,used_total,provider) VALUES(?,?,?,?)
-           ON CONFLICT(month,quota_type) DO UPDATE SET used_total=used_total+excluded.used_total`,
-          [month, provider === 'copilot' ? 'premium' : `${provider}-credits`, r.credits, provider]);
-      } else {
-        this.db.run('INSERT INTO breakdown(date,month,model,task,credits,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?,?)',
-          [m ? m[1] : null, month, r.model, r.task, r.credits, 'csv-import', r.task, r.classificationSource ?? 'unclassified', provider]);
-        if (m) this.upsertDailyQuiet(m[1], provider === 'copilot' ? 'premium' : `${provider}-credits`, r.credits, provider);
+           ON CONFLICT(month,quota_type) DO UPDATE SET used_total=MAX(monthly_usage.used_total, excluded.used_total)`,
+          [month, quotaType, total, provider]);
       }
     }
     this.db.run('INSERT INTO imports(file_hash,imported_at,rows) VALUES(?,?,?)', [hash, now.toISOString(), rows.length]);
@@ -188,11 +235,67 @@ export class CreditsDb {
     return { imported: true, rows: rows.length };
   }
 
-  private upsertDailyQuiet(date: string, quotaType: string, delta: number, provider = 'copilot'): void {
+  /** Stima live da delta refresh: dedupe su attribution_key, stesso refresh mai due volte. */
+  insertEstimatedBreakdown(r: { date: string; month: string; timestamp: string; model: string; task: string; credits: number; classificationSource?: string; attributionKey: string }, provider = 'copilot'): boolean {
+    const before = this.query<{ n: number }>('SELECT COUNT(*) AS n FROM breakdown WHERE attribution_key=?', [r.attributionKey]);
+    if ((before[0]?.n ?? 0) > 0) return false;
+    this.db.run(
+      `INSERT OR IGNORE INTO breakdown(date,month,model,task,credits,source,task_category,classification_source,provider,timestamp,attribution_key)
+       VALUES(?,?,?,?,?,'stima-delta-refresh',?,?,?,?,?)`,
+      [r.date, r.month, r.model, r.task, r.credits, r.task, r.classificationSource ?? 'unclassified', provider, r.timestamp, r.attributionKey]);
+    this.save();
+    return true;
+  }
+
+
+  /**
+   * Sync ufficiale API GitHub: sostituisce righe API precedenti del mese e
+   * stime/CSV delle date coperte, senza duplicare totale. Daily = MAX.
+   */
+  replaceOfficialApiBreakdown(month: string, rows: { date: string; model: string; task: string; credits: number; inputTokens?: number; outputTokens?: number; cacheTokens?: number; classificationSource?: string }[], now = new Date(), provider = 'copilot'): void {
+    const dates = [...new Set(rows.map((r) => r.date))];
+    this.db.run("DELETE FROM breakdown WHERE provider=? AND month=? AND source='github-api-ufficiale'", [provider, month]);
+    for (const date of dates) {
+      this.db.run("DELETE FROM breakdown WHERE provider=? AND date=? AND source IN ('stima-delta-refresh','csv-import')", [provider, date]);
+    }
+    const perDate = new Map<string, number>();
+    for (const r of rows) {
+      perDate.set(r.date, (perDate.get(r.date) ?? 0) + r.credits);
+      this.db.run(
+        `INSERT INTO breakdown(date,month,model,task,credits,tokens_in,tokens_out,tokens_cache,source,task_category,classification_source,provider,timestamp)
+         VALUES(?,?,?,?,?,?,?,?, 'github-api-ufficiale',?,?,?,?)`,
+        [r.date, month, r.model, r.task, r.credits, r.inputTokens ?? null, r.outputTokens ?? null, r.cacheTokens ?? null,
+         r.task, r.classificationSource ?? 'unclassified', provider, now.toISOString()]);
+    }
+    const quotaType = provider === 'copilot' ? 'premium' : `${provider}-credits`;
+    for (const [date, total] of perDate) this.upsertDailyMaxQuiet(date, quotaType, total, provider);
+    this.save();
+  }
+
+
+  saveManualAttribution(date: string, credits: number | null): void {
+    if (credits === null || credits <= 0) this.db.run('DELETE FROM manual_attributions WHERE date=?', [date]);
+    else this.db.run('INSERT INTO manual_attributions(date,credits,created_at) VALUES(?,?,?) ON CONFLICT(date) DO UPDATE SET credits=excluded.credits, created_at=excluded.created_at', [date, credits, new Date().toISOString()]);
+    this.save();
+  }
+  manualAttribution(date: string): number {
+    const rows = this.query('SELECT credits FROM manual_attributions WHERE date=?', [date]);
+    return Number(rows[0]?.credits ?? 0);
+  }
+
+  /** Righe breakdown mese (stime + ufficiali) per dashboard live. */
+  breakdownRows(provider = 'copilot', month?: string): { date: string; model: string; task: string; credits: number; source: string; timestamp: string | null; classificationSource: string | null }[] {
+    const rows = month
+      ? this.query<any>('SELECT date,model,task,credits,source,timestamp,classification_source FROM breakdown WHERE provider=? AND month=? ORDER BY timestamp,date', [provider, month])
+      : this.query<any>('SELECT date,model,task,credits,source,timestamp,classification_source FROM breakdown WHERE provider=? ORDER BY timestamp,date', [provider]);
+    return rows.map((r) => ({ date: r.date, model: r.model, task: r.task, credits: r.credits, source: r.source, timestamp: r.timestamp ?? null, classificationSource: r.classification_source ?? null }));
+  }
+
+  private upsertDailyMaxQuiet(date: string, quotaType: string, total: number, provider = 'copilot'): void {
     this.db.run(
       `INSERT INTO daily_usage(date,quota_type,used_delta,provider) VALUES(?,?,?,?)
-       ON CONFLICT(date,quota_type) DO UPDATE SET used_delta=used_delta+excluded.used_delta`,
-      [date, quotaType, delta, provider]);
+       ON CONFLICT(date,quota_type) DO UPDATE SET used_delta=MAX(daily_usage.used_delta, excluded.used_delta)`,
+      [date, quotaType, total, provider]);
   }
 
   /**
@@ -227,10 +330,13 @@ export class CreditsDb {
       const bd = this.query<{ model: string; task: string; task_category: string | null; classification_source: string | null; credits: number; source: string; provider: string }>(
         'SELECT model, task, task_category, classification_source, SUM(credits) AS credits, source, provider FROM breakdown WHERE month=? GROUP BY model, task, task_category, classification_source, source, provider', [month]);
       if (bd.length) {
+        // Preserva la fonte (stima vs CSV): serve alla riconciliazione CSV.
         this.db.run('DELETE FROM monthly_breakdown WHERE month=? AND source=?', [month, 'compacted']);
         for (const b of bd) {
+          this.db.run('DELETE FROM monthly_breakdown WHERE month=? AND model=? AND task=? AND source=? AND provider=?',
+            [month, b.model, b.task, b.source, b.provider ?? 'copilot']);
           this.db.run('INSERT INTO monthly_breakdown(month,model,task,credits,source,task_category,classification_source,provider) VALUES(?,?,?,?,?,?,?,?)',
-            [month, b.model, b.task, b.credits, 'compacted', b.task_category ?? b.task, b.classification_source ?? 'unclassified', b.provider ?? 'copilot']);
+            [month, b.model, b.task, b.credits, b.source, b.task_category ?? b.task, b.classification_source ?? 'unclassified', b.provider ?? 'copilot']);
         }
         this.db.run('DELETE FROM breakdown WHERE month=?', [month]);
       }

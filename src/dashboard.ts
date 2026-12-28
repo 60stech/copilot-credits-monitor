@@ -62,6 +62,7 @@ export interface DashboardData {
   ollamaHistoryMonths?: MonthUsage[];
   currentChat?: CurrentChatModel | null;
   currentChatNote?: string;
+  officialSyncStatus?: string | null;
   language?: UiLanguage;
   timeZone?: string;
 }
@@ -121,10 +122,15 @@ function rectangleRows(d: DashboardData, groups: RectangleGroup[], outerLabel: s
   }).join('');
 }
 
+
+function officialDataInstructions(d: DashboardData): string {
+  return `<div class="warn"><strong>Dati ufficiali modelli:</strong> sync automatico prova endpoint GitHub AI usage con sessione VS Code; se permesso insufficiente usa comando <a href="command:copilotCredits.setGitHubPat">imposta PAT GitHub (Plan read)</a> (solo SecretStorage) poi <a href="command:copilotCredits.syncOfficialUsage">Sincronizza dati ufficiali</a>. ${d.officialSyncStatus ? esc(d.officialSyncStatus) + ' ' : ''}CSV manuale: GitHub <a href="https://github.com/settings/billing">Settings &gt; Billing</a> &gt; <strong>AI usage</strong> &gt; <strong>Get usage report</strong> &gt; periodo max 31 giorni &gt; <strong>Email me the report</strong>; link email valido 24h. Scarica CSV poi <a href="command:copilotCredits.importCsv"><strong>Importa CSV</strong></a> nel plugin. Se pagina AI usage assente per Free/piano non personale, dichiarato: resta stima delta automatica.</div>`;
+}
+
 function breakdownRectangles(d: DashboardData): string {
   const breakdown = d.breakdown;
   if (!breakdown) {
-    return '<h2>Consumo per tipologia di task</h2><p class="muted">Nessun breakdown disponibile: l\'endpoint quota GitHub fornisce solo il totale. Importa il CSV del report usage GitHub con «Copilot Credits: importa CSV usage» per vedere rettangoli per Planning, Ricerche, Programmazione, Debug, Progettazione e Altro/Non classificato, segmentati per modello.</p>';
+    return `<h2>Consumo per tipologia di task</h2><p class="muted">Nessun breakdown ancora: da ora il plugin attribuisce automaticamente in stima ogni delta crediti tra refresh a modello/task correnti noti (sconosciuto = Non classificato). Lavora e aggiorna quota per vederlo crescere qui, live a ogni refresh.</p>${officialDataInstructions(d)}`;
   }
   const fallbackGroups = (rows: { name: string; credits: number; percent: number }[], segmentName: string): RectangleGroup[] => rows.map((m) => ({
     name: m.name, credits: m.credits, percent: m.percent, requests: 0,
@@ -143,7 +149,13 @@ function breakdownRectangles(d: DashboardData): string {
     : 'fonte classificazione non registrata (reimporta CSV)';
   const unclassified = breakdown.unclassifiedPercent ?? 0;
   const fallbackNote = breakdown.byTaskModel?.length && breakdown.byModelTask?.length ? '' : '<p class="muted">Breakdown salvato da una versione precedente senza matrice completa: reimporta il CSV per separare categorie e modelli.</p>';
+  const sourceSummary = breakdown.sourceBreakdown?.length
+    ? breakdown.sourceBreakdown.map((x) => `${esc(x.source)} ${x.credits.toFixed(1)} crediti (${x.percent.toFixed(1)}%)`).join(' · ')
+    : esc(breakdown.source);
+  const updated = breakdown.updatedAt ? ` · ultimo aggiornamento breakdown ${esc(breakdown.updatedAt)}` : '';
   return `<h2>Consumo per tipologia di task</h2>
+  <p class="muted"><strong>Fonti:</strong> ${sourceSummary}${updated}. Stima delta = attribuzione automatica durante il lavoro, non ufficiale; CSV/API GitHub = ufficiale e sostituisce le stime delle date coperte senza doppio conteggio.</p>
+  ${officialDataInstructions(d)}
   <p class="muted">Rettangolo = categoria task (Planning, Ricerche, Programmazione, Debug, Progettazione, Altro/Non classificato), lunghezza in scala sui crediti del piano (larghezza piena = 100% del piano), segmenti = modelli dentro quella categoria (somma 100% della categoria). Classificazione trasparente: tag manuale utente prima, poi categoria CSV, poi euristica dichiarata su titolo sessione/comandi/parole chiave configurabili, mai contenuto codice salvato. <strong>Non classificato: ${unclassified.toFixed(1)}%</strong> · fonti: ${esc(classificationText)}. Correggi con «Copilot Credits: correggi categoria task» o imposta il tag sessione.</p>
   <div class="legend"><strong>Modelli nei segmenti:</strong> ${modelNames.map((name) => `<span class="legend-item">${esc(name)}</span>`).join('')}</div>
   ${rectangleRows(d, taskGroups, 'Categoria', 'modelli', (name, index) => CATEGORY_COLORS[name] ?? MODEL_COLORS[index % MODEL_COLORS.length])}
@@ -410,7 +422,7 @@ ${d.view === 'completions' ? completionsDedicated(d) : d.view === 'ollama' ? oll
 </div>
 <h2>Consumo giornaliero (snapshot locali)</h2>${chart}${hourlySection(d)}
 ${breakdownRectangles(d)}
-${d.breakdown ? `<p class="muted">Breakdown da: ${esc(d.breakdown.source)} · ${d.breakdown.rows} righe · totale ${d.breakdown.total.toFixed(1)} crediti. L'endpoint quota GitHub fornisce solo il totale: il breakdown non e' un dato ufficiale in tempo reale.</p>${table('Per modello', d.breakdown.byModel)}${table('Per categoria task', d.breakdown.byTask)}` : ''}
+${d.breakdown ? `<p class="muted">Breakdown da: ${esc(d.breakdown.source)} · ${d.breakdown.rows} righe · totale ${d.breakdown.total.toFixed(1)} crediti. Stime delta dichiarate; ufficiali solo CSV/API GitHub.</p>${table('Per modello', d.breakdown.byModel)}${table('Per categoria task', d.breakdown.byTask)}` : ''}
 ${currentMonthDailyStats(d)}
 ${d.ollama ? ollamaSection(d) : ''}
 ${guardrailSection(d)}
