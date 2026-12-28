@@ -1,3 +1,7 @@
+## 0.2.7 — 2026-12-28
+- Status bar AI principale/Free mostra crediti o richieste usati/totale quando entitlement noto: es. `🤖 Copilot Free 4% · 8/200 usati · trend 12%`, Pro `62% · 930/1500 usati · trend 88%`; compatto altro provider incluso. Entitlement assente/illimitato: nessun valore inventato.
+- Completions obbligatoriamente percentuale + usati/totale + rimasti + trend quando noti: es. `⌨ Copilot Free · completions 62% · 1240/2000 usati · 760 rimasti · trend 88%`, anche formato compatto. Ollama cloud AI/completions mostra `$ usati/$ totale` e rimasti in completions.
+
 ## 0.2.6 — 2026-12-28
 - Fix piano Free mostrato come Pro: `copilotCredits.plan` default `auto`, rilevamento da `access_type_sku`/`copilot_plan` account GitHub (`free_limited_copilot` → Free; `copilot_plan: individual` ambiguo non diventa Pro), fallback prudente Free se premium assente + chat ≤200 + completions 2000. Piano manuale diverso da `auto` rispettato; label AI/completions/dashboard usano piano effettivo.
 - Status bar AI sempre percentuale mese + trend/proiezione fine mese, anche formato compatto e indicatore compatto altro provider: es. `🤖 Copilot Free 4% · trend 12%`, completions separato `⌨ Copilot Free · completions … · trend …`. Selettore chat corrente solo provider+piano per evitare duplicazioni/troncamenti; click/menu invariati.

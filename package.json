@@ -289,7 +289,7 @@
             "compatto"
           ],
           "default": "esteso",
-          "description": "Formato status bar AI: esteso piano + % mese + oggi + trend fine mese; compatto piano + % mese + trend fine mese (oggi nel tooltip). Free AI e completions sono indicatori separati, entrambi con % e trend."
+          "description": "Formato status bar AI: esteso piano + % mese + usati/totale + oggi + trend; compatto piano + % + usati/totale + trend (oggi nel tooltip). Completions sempre % + usati/totale + rimasti + trend quando noti; Free AI/completions separati."
         },
         "copilotCredits.showCompletionsStatusBar": {
           "type": "boolean",
@@ -517,7 +517,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.6",
+  "version": "0.2.7",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
