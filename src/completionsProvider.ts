@@ -1,4 +1,5 @@
 import { UiLanguage, t } from './i18n';
+import { usageLabel } from './statusbar';
 // Autocompletamento separato da AI chat: provider puo differire.
 // Esempi: chat Ollama Pro + completions Copilot Free; chat Copilot Pro +
 // completions Ollama locale illimitato. Associazione chat solo per AI chat;
@@ -11,6 +12,10 @@ export interface CompletionsIndicatorInput {
   provider: CompletionsProvider;
   planLabel: string;
   percentUsed: number | null;
+  used?: number | null;
+  entitlement?: number | null;
+  usedLabel?: string;
+  remainingLabel?: string;
   remaining: number | null;
   trendPercent?: number | null;
   exhaustionShort?: string | null;
@@ -40,10 +45,11 @@ export function formatCompletionsIndicator(input: CompletionsIndicatorInput): st
   const exh = input.exhaustionShort && /^\d{2}\/\d{2}$/.test(input.exhaustionShort)
     ? ` · 📈 ${input.exhaustionShort}`
     : input.exhaustionShort ? ` · ${input.exhaustionShort}` : '';
-  if (input.compact) return `${input.circle} ⌨ ${provider} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}`;
-  const remaining = input.remaining === null ? '' : ` · ${input.remaining.toFixed(0)} ${t(input.language ?? 'it', 'remaining')}`;
+  const usage = input.usedLabel ? ` · ${input.usedLabel}` : usageLabel(input.used, input.entitlement, input.language ?? 'it');
+  if (input.compact) return `${input.circle} ⌨ ${provider} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${usage}${input.remainingLabel ? ` · ${input.remainingLabel}` : input.remaining === null ? '' : ` · ${input.remaining.toFixed(0)} ${t(input.language ?? 'it', 'remaining')}`}${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}`;
+  const remaining = input.remainingLabel ? ` · ${input.remainingLabel}` : input.remaining === null ? '' : ` · ${input.remaining.toFixed(0)} ${t(input.language ?? 'it', 'remaining')}`;
   const trend = input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`;
-  return `${input.circle} ⌨ ${provider} ${input.planLabel} · completions ${input.percentUsed.toFixed(0)}%${remaining}${trend}${exh}`;
+  return `${input.circle} ⌨ ${provider} ${input.planLabel} · completions ${input.percentUsed.toFixed(0)}%${usage}${remaining}${trend}${exh}`;
 }
 
 export function formatChatIndicator(input: {
@@ -52,6 +58,9 @@ export function formatChatIndicator(input: {
   planLabel: string;
   model?: string;
   percentUsed: number | null;
+  used?: number | null;
+  entitlement?: number | null;
+  usedLabel?: string;
   trendPercent?: number | null;
   exhaustionShort?: string | null;
   compact?: boolean;
@@ -67,7 +76,8 @@ export function formatChatIndicator(input: {
   if (input.percentUsed === null) {
     return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel}${input.model ? ` · ${input.model}` : ''} · n/d`;
   }
-  if (input.compact) return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}`;
+  const usage = input.usedLabel ? ` · ${input.usedLabel}` : usageLabel(input.used, input.entitlement, input.language ?? 'it');
+  if (input.compact) return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${usage}${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}`;
   const trend = input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`;
-  return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${trend}${exh}`;
+  return `${prefix}${input.circle} 🤖 ${input.providerLabel} ${input.planLabel} ${input.percentUsed.toFixed(0)}%${usage}${trend}${exh}`;
 }

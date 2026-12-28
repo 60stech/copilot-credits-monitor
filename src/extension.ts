@@ -542,11 +542,11 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
     const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
     completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(),
       circle, provider, planLabel: ollamaPlanLabel(cfg().get<string>('ollamaPlan', 'pro')),
-      percentUsed: op?.pacing.monthPercent ?? null, remaining: null,
+      percentUsed: op?.pacing.monthPercent ?? null, usedLabel: op ? `$${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)} usati` : undefined, remainingLabel: op ? `$${(op.remainingCents/100).toFixed(2)} rimasti` : undefined, remaining: null,
       trendPercent: op?.pacing.projectedPercent ?? null,
       exhaustionShort: showExh && op ? formatExhaustionShort(op.pacing) : null,
     });
-    completionsStatusBar.tooltip = 'Autocompletamento Ollama cloud: percentuale dal budget crediti Ollama, API usage non separa completions da chat, dichiarato. Colore/trend indipendenti da AI chat. Click: dropdown completions globale/workspace.';
+    completionsStatusBar.tooltip = op ? `Autocompletamento Ollama cloud: $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)} usati, trend ${op.pacing.projectedPercent.toFixed(1)}%. Percentuale dal budget crediti Ollama, API usage non separa completions da chat, dichiarato. Colore/trend indipendenti da AI chat. Click: dropdown completions globale/workspace.` : 'Autocompletamento Ollama cloud: percentuale dal budget crediti Ollama, API usage non separa completions da chat, dichiarato. Colore/trend indipendenti da AI chat. Click: dropdown completions globale/workspace.';
     completionsStatusBar.show();
     return;
   }
@@ -556,13 +556,13 @@ function updateCompletionsIndicator(context: vscode.ExtensionContext): void {
   const circle = !ind ? '⚪' : ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
   completionsStatusBar.text = formatCompletionsIndicator({ language: uiLanguage(),
     circle, provider, planLabel: effectiveCopilotPlanDisplay(),
-    percentUsed: pacing?.monthPercent ?? null, remaining: snap && pacing ? snap.remaining : null,
+    percentUsed: pacing?.monthPercent ?? null, used: pacing?.used ?? null, entitlement: snap && pacing ? snap.entitlement : null, remaining: snap && pacing ? snap.remaining : null,
     trendPercent: pacing?.projectedPercent ?? null,
     exhaustionShort: showExh && pacing ? formatExhaustionShort(pacing) : null,
     unlimited: Boolean(snap?.unlimited || (snap && snap.entitlement <= 0)),
   });
   completionsStatusBar.tooltip = pacing && snap
-    ? `Autocompletamento Copilot ${effectiveCopilotPlanDisplay()}: ${pacing.monthPercent.toFixed(1)}%, ${snap.remaining.toFixed(0)} rimasti, trend ${pacing.projectedPercent.toFixed(1)}%.${formatExhaustion(pacing, 'completions') ? ' ' + formatExhaustion(pacing, 'completions') + '.' : ''} Provider completions separato da AI chat, globale/workspace. Click: dropdown completions.`
+    ? `Autocompletamento Copilot ${effectiveCopilotPlanDisplay()}: ${pacing.monthPercent.toFixed(1)}%, ${pacing.used.toFixed(0)}/${snap.entitlement.toFixed(0)} usati, ${snap.remaining.toFixed(0)} rimasti, trend ${pacing.projectedPercent.toFixed(1)}%.${formatExhaustion(pacing, 'completions') ? ' ' + formatExhaustion(pacing, 'completions') + '.' : ''} Provider completions separato da AI chat, globale/workspace. Click: dropdown completions.`
     : 'Autocompletamento Copilot: illimitato o snapshot assente n/d dichiarato. Provider separato da AI chat. Click: dropdown completions.';
   completionsStatusBar.show();
 }
@@ -597,7 +597,7 @@ function updateOllamaStatusBar(context: vscode.ExtensionContext): void {
     circle, planLabel: ollamaPlanLabel(plan), monthPercent: op.pacing.monthPercent,
     todayPercent: op.pacing.todayPercentOfBase, trendPercent: op.pacing.projectedPercent,
     exhaustionShort: showExh ? formatExhaustionShort(op.pacing) : null,
-    remainingUsd: op.remainingCents / 100, locked: guardrail.locked, compact: compactOther, current: isCurrent,
+    remainingUsd: op.remainingCents / 100, usedUsd: op.pacing.used / 100, totalUsd: op.cents / 100, locked: guardrail.locked, compact: compactOther, current: isCurrent,
   });
   ollamaStatusBar.color = ind.color === 'red' ? '#e5534b' : ind.color === 'orange' ? '#f0883e' : '#3fb950';
   ollamaStatusBar.tooltip = `Ollama ${ollamaPlanLabel(plan)} (fonte limiti: ${op.sourceLabel}). ${guardrail.message} Usati $${(op.pacing.used/100).toFixed(2)}/$${(op.cents/100).toFixed(2)}, trend ${op.pacing.projectedPercent.toFixed(1)}%, reset periodo ${lastOllama?.balance?.periodUntil ?? 'n/d'} UTC. ${formatResetRemaining(op.pacing)}.${formatExhaustion(op.pacing, 'crediti Ollama') ? ' ' + formatExhaustion(op.pacing, 'crediti Ollama') + '.' : ''} API key solo SecretStorage. Click: dettaglio Ollama.`;
@@ -647,7 +647,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     circle,
     exhaustionShort: showExh ? formatExhaustionShort(pacing) : null,
     planLabel: cur.label,
-    monthPercent: pacing.monthPercent,
+    monthPercent: pacing.monthPercent, used: pacing.used, entitlement: cur.entitlement,
     todayPercent: pacing.todayPercentOfBase,
     trendPercent: pacing.projectedPercent,
     locked: guardrail.locked,
@@ -655,7 +655,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     completions: compSnap && compPacing ? { percentUsed: compPacing.monthPercent, remaining: compSnap.remaining, trendPercent: compPacing.projectedPercent, exhaustionShort: showExh ? formatExhaustionShort(compPacing) : null } : null,
   });
   if (providerForMode(current.provider) === 'copilot') statusBar.text = `▶ ${statusBar.text}`;
-  else if (display === 'evidenzia-altro-compatto' && providerForMode(current.provider) === 'ollama') statusBar.text = `${circle} 🤖 Copilot ${cur.displayLabel} ${pacing.monthPercent.toFixed(0)}% · trend ${pacing.projectedPercent.toFixed(0)}%${showExh && formatExhaustionShort(pacing) ? ` · 📈 ${formatExhaustionShort(pacing)}` : ''}`;
+  else if (display === 'evidenzia-altro-compatto' && providerForMode(current.provider) === 'ollama') statusBar.text = `${circle} 🤖 Copilot ${cur.displayLabel} ${pacing.monthPercent.toFixed(0)}% · ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} usati · trend ${pacing.projectedPercent.toFixed(0)}%${showExh && formatExhaustionShort(pacing) ? ` · 📈 ${formatExhaustionShort(pacing)}` : ''}`;
   statusBar.color = indicator.color === 'red' ? '#e5534b' : indicator.color === 'orange' ? '#f0883e' : '#3fb950';
   // Free: due icone separate modelli/chat e completions, colori 85/95 indipendenti.
   const isFree = cur.label === 'free';
@@ -670,9 +670,9 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     const free = formatFreeIndicators({ language: uiLanguage(),
       modelCircle: circleFor(modelIndicator),
       completionsCircle: circleFor(compIndicator),
-      modelPercent: chatPacing?.monthPercent ?? null,
+      modelPercent: chatPacing?.monthPercent ?? null, modelUsed: chatPacing?.used ?? null, modelEntitlement: chatSnap && chatPacing ? chatSnap.entitlement : null,
       modelTrendPercent: chatPacing?.projectedPercent ?? null,
-      completionsPercent: compPacing?.monthPercent ?? null,
+      completionsPercent: compPacing?.monthPercent ?? null, completionsUsed: compPacing?.used ?? null, completionsEntitlement: compSnap && compPacing ? compSnap.entitlement : null,
       completionsRemaining: compSnap && compPacing ? compSnap.remaining : null,
       completionsTrendPercent: compPacing?.projectedPercent ?? null,
       modelExhaustionShort: showExh && chatPacing ? formatExhaustionShort(chatPacing) : null,
@@ -680,11 +680,11 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
     });
     statusBar.text = free.model;
     statusBar.tooltip = chatPacing
-      ? `Modelli/chat Copilot Free: ${chatPacing.monthPercent.toFixed(1)}% mese, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}.`
+      ? `Modelli/chat Copilot Free: ${chatPacing.monthPercent.toFixed(1)}% mese, ${chatPacing.used.toFixed(0)}/${chatSnap?.entitlement.toFixed(0)} usati, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}.`
       : 'Modelli/chat Copilot Free: quota modelli non dichiarata o snapshot chat assente, percentuale n/d, nessuna percentuale inventata.';
     completionsStatusBar.text = free.completions;
     completionsStatusBar.tooltip = compPacing && compSnap
-      ? `Autocompletamento Copilot Free: ${compPacing.monthPercent.toFixed(1)}% mese, ${compSnap.remaining.toFixed(0)} rimasti su ${compSnap.entitlement.toFixed(0)}, trend ${compPacing.projectedPercent.toFixed(1)}%, cerchio indipendente soglie 85/95.${formatExhaustion(compPacing, 'completions') ? ' ' + formatExhaustion(compPacing, 'completions') + '.' : ''}`
+      ? `Autocompletamento Copilot Free: ${compPacing.monthPercent.toFixed(1)}% mese, ${compPacing.used.toFixed(0)}/${compSnap.entitlement.toFixed(0)} usati, ${compSnap.remaining.toFixed(0)} rimasti, trend ${compPacing.projectedPercent.toFixed(1)}%, cerchio indipendente soglie 85/95.${formatExhaustion(compPacing, 'completions') ? ' ' + formatExhaustion(compPacing, 'completions') + '.' : ''}`
       : 'Autocompletamento Copilot Free: snapshot completions assente, n/d dichiarato.';
     completionsStatusBar.show();
   } else if (cfg().get<boolean>('showCompletionsStatusBar', false)) {

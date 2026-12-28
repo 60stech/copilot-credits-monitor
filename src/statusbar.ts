@@ -1,7 +1,7 @@
 import { UiLanguage, t } from './i18n';
 // Formattazione status bar minimale con piano e trend.
-// Default esteso: «● Copilot Pro 62% · oggi 126% · trend 88%»
-// Free AI: «● Copilot Free 4% · trend 12%»; completions indicatore separato.
+// Default esteso: «● Copilot Pro 62% · 930/1500 usati · oggi 126% · trend 88%»
+// Free AI: «● Copilot Free 4% · 8/200 usati · trend 12%»; completions separato.
 
 export type StatusBarFormat = 'esteso' | 'compatto';
 
@@ -9,6 +9,8 @@ export interface StatusBarInput {
   circle: string;
   planLabel: string;
   monthPercent: number;
+  used?: number | null;
+  entitlement?: number | null;
   todayPercent: number | null;
   trendPercent: number;
   locked?: boolean;
@@ -28,6 +30,17 @@ export function planDisplayName(plan: string): string {
   return map[plan] ?? plan;
 }
 
+export function formatUsageAmount(value: number): string {
+  const rounded = Math.abs(value) >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+export function usageLabel(used: number | null | undefined, entitlement: number | null | undefined, language: UiLanguage = 'it'): string {
+  if (used === null || used === undefined || entitlement === null || entitlement === undefined) return '';
+  if (!Number.isFinite(used) || !Number.isFinite(entitlement) || used < 0 || entitlement <= 0) return '';
+  return ` · ${formatUsageAmount(used)}/${formatUsageAmount(entitlement)} ${language === 'en' ? 'used' : 'usati'}`;
+}
+
 function exhaustionLabel(short: string | null | undefined): string {
   if (!short) return '';
   // Icona trend solo quando compare una data gg/mm (trend >100 e prima reset);
@@ -39,25 +52,30 @@ export function formatStatusBar(input: StatusBarInput): string {
   const plan = planDisplayName(input.planLabel);
   const lock = input.locked ? ' · 🔒 soft-lock' : '';
   const exh = exhaustionLabel(input.exhaustionShort);
+  const usage = usageLabel(input.used, input.entitlement, input.language ?? 'it');
   if (input.format === 'compatto') {
     // Compatto ma mai senza proiezione: piano + % mese + trend fine mese.
     // "oggi" resta nel tooltip per evitare troncamenti.
-    return `${input.circle} Copilot ${plan} ${input.monthPercent.toFixed(0)}% · trend ${input.trendPercent.toFixed(0)}%${exh}${lock}`;
+    return `${input.circle} Copilot ${plan} ${input.monthPercent.toFixed(0)}%${usage} · trend ${input.trendPercent.toFixed(0)}%${exh}${lock}`;
   }
   if (plan === 'Free') {
     // Indicatore AI Free: percentuale chat/modelli + trend. Completions
     // ha il suo indicatore ⌨ separato, non sostituisce l'AI.
-    return `${input.circle} 🤖 Copilot Free ${input.monthPercent.toFixed(0)}% · trend ${input.trendPercent.toFixed(0)}%${exh}${lock}`;
+    return `${input.circle} 🤖 Copilot Free ${input.monthPercent.toFixed(0)}%${usage} · trend ${input.trendPercent.toFixed(0)}%${exh}${lock}`;
   }
-  return `${input.circle} Copilot ${plan} ${input.monthPercent.toFixed(0)}%${input.todayPercent === null ? '' : ` · ${t(input.language ?? 'it', 'today')} ${input.todayPercent.toFixed(0)}%`} · trend ${input.trendPercent.toFixed(0)}%${exh}${lock}`;
+  return `${input.circle} Copilot ${plan} ${input.monthPercent.toFixed(0)}%${usage}${input.todayPercent === null ? '' : ` · ${t(input.language ?? 'it', 'today')} ${input.todayPercent.toFixed(0)}%`} · trend ${input.trendPercent.toFixed(0)}%${exh}${lock}`;
 }
 
 export interface FreeIndicatorsInput {
   modelCircle: string;
   completionsCircle: string;
   modelPercent: number | null;
+  modelUsed?: number | null;
+  modelEntitlement?: number | null;
   modelTrendPercent: number | null;
   completionsPercent: number | null;
+  completionsUsed?: number | null;
+  completionsEntitlement?: number | null;
   completionsRemaining: number | null;
   completionsTrendPercent: number | null;
   modelExhaustionShort?: string | null;
@@ -69,10 +87,10 @@ export function formatFreeIndicators(input: FreeIndicatorsInput): { model: strin
   return {
     model: input.modelPercent === null
       ? `${input.modelCircle} 🤖 Copilot Free n/d`
-      : `${input.modelCircle} 🤖 Copilot Free ${input.modelPercent.toFixed(0)}%${input.modelTrendPercent === null ? '' : ` · trend ${input.modelTrendPercent.toFixed(0)}%`}${exhaustionLabel(input.modelExhaustionShort)}`,
+      : `${input.modelCircle} 🤖 Copilot Free ${input.modelPercent.toFixed(0)}%${usageLabel(input.modelUsed, input.modelEntitlement, input.language ?? 'it')}${input.modelTrendPercent === null ? '' : ` · trend ${input.modelTrendPercent.toFixed(0)}%`}${exhaustionLabel(input.modelExhaustionShort)}`,
     completions: input.completionsPercent === null
       ? `${input.completionsCircle} ⌨ Copilot Free · completions n/d`
-      : `${input.completionsCircle} ⌨ Copilot Free · completions ${input.completionsPercent.toFixed(0)}% · ${(input.completionsRemaining ?? 0).toFixed(0)} ${t(input.language ?? 'it', 'remaining')}${input.completionsTrendPercent === null ? '' : ` · trend ${input.completionsTrendPercent.toFixed(0)}%`}${exhaustionLabel(input.completionsExhaustionShort)}`,
+      : `${input.completionsCircle} ⌨ Copilot Free · completions ${input.completionsPercent.toFixed(0)}%${usageLabel(input.completionsUsed, input.completionsEntitlement, input.language ?? 'it')} · ${(input.completionsRemaining ?? 0).toFixed(0)} ${t(input.language ?? 'it', 'remaining')}${input.completionsTrendPercent === null ? '' : ` · trend ${input.completionsTrendPercent.toFixed(0)}%`}${exhaustionLabel(input.completionsExhaustionShort)}`,
   };
 }
 
@@ -84,6 +102,7 @@ export interface OllamaStatusInput {
   trendPercent?: number | null;
   exhaustionShort?: string | null;
   remainingUsd?: number | null;
+  totalUsd?: number | null;
   usedUsd?: number | null;
   local?: boolean;
   locked?: boolean;
@@ -101,9 +120,11 @@ export function formatOllamaStatusBar(input: OllamaStatusInput): string {
     const used = input.usedUsd !== null && input.usedUsd !== undefined ? ` · $${input.usedUsd.toFixed(2)} usati` : '';
     return `${prefix}${input.circle} 🦙 Ollama ${input.planLabel}${used}${input.compact ? '' : ' · budget n/d'}${lock}`;
   }
-  if (input.compact) return `${prefix}${input.circle} 🦙 Ollama ${input.planLabel} ${input.monthPercent.toFixed(0)}%${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}${lock}`;
+  const usageUsd = input.usedUsd !== null && input.usedUsd !== undefined && input.totalUsd !== null && input.totalUsd !== undefined && Number.isFinite(input.usedUsd) && Number.isFinite(input.totalUsd) && input.usedUsd >= 0 && input.totalUsd > 0
+    ? ` · $${input.usedUsd.toFixed(2)}/$${input.totalUsd.toFixed(2)} ${input.language === 'en' ? 'used' : 'usati'}` : '';
+  if (input.compact) return `${prefix}${input.circle} 🦙 Ollama ${input.planLabel} ${input.monthPercent.toFixed(0)}%${usageUsd}${input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`}${exh}${lock}`;
   const today = input.todayPercent === null || input.todayPercent === undefined ? '' : ` · ${t(input.language ?? 'it', 'today')} ${input.todayPercent.toFixed(0)}%`;
   const trend = input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`;
   const remaining = input.remainingUsd === null || input.remainingUsd === undefined ? '' : ` · $${input.remainingUsd.toFixed(2)} ${t(input.language ?? 'it', 'remaining')}`;
-  return `${prefix}${input.circle} 🦙 Ollama ${input.planLabel} ${input.monthPercent.toFixed(0)}%${today}${trend}${remaining}${exh}${lock}`;
+  return `${prefix}${input.circle} 🦙 Ollama ${input.planLabel} ${input.monthPercent.toFixed(0)}%${usageUsd}${today}${trend}${usageUsd ? '' : remaining}${exh}${lock}`;
 }
