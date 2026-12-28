@@ -67,3 +67,13 @@ Se il piano parte a metà mese, il periodo va dalla data di inizio al reset succ
 Il pulsante di precompilazione propone weekend e festività italiane note del mese successivo solo dopo tua conferma. Le ferie e i permessi li aggiungi tu quando li conosci, anche a mese iniziato.
 
 Vedi anche: [Dashboard e pacing](Dashboard-e-pacing.md) · [Prima configurazione](Prima-configurazione.md) · [Home wiki](Home.md)
+
+## Timezone e lingua
+
+Giorni del calendario = giorni locali nel timezone IANA scelto (`copilotCredits.timeZone`, vuoto=sistema, es. Europe/Rome), DST incluso. Ore lavorative rimanenti fino al reset calcolate sui segmenti orario/pausa/permessi nel timezone; reset Copilot 00:00 UTC = 01:00 Roma inverno, 02:00 ora legale. Lingua Italiano/English con `copilotCredits.language` auto/it/en. Dettagli: [Timezone-e-lingua.md](Timezone-e-lingua.md).
+
+## Vista crediti consumati
+
+Dropdown **Pianificazione / Crediti consumati / Entrambi**. Ogni data: crediti giorno, % budget giornaliero, colore verde ≤85%, arancio >85%, rosso >95%, dato assente dichiarato. Completions Free separate con propria %. Tooltip: provider, task/modello, fonte snapshot delta/CSV/SQLite, stimato se gap. Giorno locale nel timezone IANA, lingua Italiano/English, legenda solo **Permesso**.
+
+![Calendario crediti](../images/calendar-credits.png)

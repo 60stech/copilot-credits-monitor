@@ -19,3 +19,5 @@ Guida PDF scaricabile: [guida-copilot-credits-monitor.pdf](guida-copilot-credits
 - [Ollama, provider chat corrente e autocompletamento separato](Ollama-e-provider.md)
 
 - [Timezone e lingua / Timezone and language](Timezone-e-lingua.md)
+
+- Vista calendario dropdown Pianificazione/Crediti consumati/Entrambi: [Calendario e ore lavorative](Calendario-e-ore-lavorative.md)
