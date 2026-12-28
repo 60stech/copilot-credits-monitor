@@ -34,6 +34,9 @@ Poi apri la cartella in VS Code e premi **F5** (Extension Development Host). Nod
 ![Finestra Modelli e task (dati di esempio)](images/models-task.png)
 ![Autocompletamento Free (dati di esempio)](images/completions-free.png)
 ![Settings (dati di esempio)](images/settings.png)
+![Calendario lavorativo: festività, ferie, permesso 4h, budget crediti/ora (dati di esempio)](images/calendar.png)
+
+**Calendario e ore lavorative:** i crediti si distribuiscono sulle ore lavorabili reali (default 09:00-18:00, pausa 13:00-14:00), non sui giorni di calendario. Marca festività, ferie e permessi a ore (es. permesso 4h lascia 4h) nel calendario del mese corrente, modificabile in qualsiasi momento; budget crediti/ora, trend e previsione esaurimento si ricalcolano subito. Spiegazione completa con esempio numerico: [Calendario e ore lavorative](docs/Calendario-e-ore-lavorative.md).
 
 ## Cosa mostra
 
