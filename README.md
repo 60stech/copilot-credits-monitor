@@ -93,3 +93,7 @@ Two main status indicators always show provider+plan: **🤖 chat** and **⌨ co
 
 Multiple chats use active chat-tab association when identifiable and switch Copilot↔Ollama on tab/editor change. Declared API limit: VS Code does not expose a generic chat session id, generic active chat or picker model change; real detection only from a **Router 60s Tech** participant request (`request.model`), otherwise manual association, last used or settings/model inference, always labelled, never faked. Other provider compact/hidden is configurable. Work-hour/calendar/leave pacing, 📈 date only when trend >100% and before reset, task/model breakdown (Ollama API provides no task: Other/Unclassified unless manual tag), separate guardrail, Router 60s Tech with configurable Ollama models, SQLite schema v9 provider-separated history. Mock API tests, no real account in tests.
 ![Ollama detail (sample data)](images/ollama.png)
+
+## Timezone and language (0.2.1)
+
+Configurable IANA timezone (`copilotCredits.timeZone`, empty = system, e.g. `Europe/Rome`): work schedule, calendar local day, hourly trend, exhaustion 📈 and **work hours remaining until reset** in that timezone with DST. Copilot reset 00:00 UTC = 01:00 Rome winter / 02:00 daylight saving; Ollama balance period converted the same way. Dashboard/status tooltip show timezone, converted reset and remaining work hours. Interface language Italiano/English (`copilotCredits.language`: `auto` VS Code, `it`, `en`), locale-aware dates/numbers. See [docs/Timezone-e-lingua.md](docs/Timezone-e-lingua.md).

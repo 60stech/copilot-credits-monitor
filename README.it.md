@@ -104,3 +104,7 @@ Più chat: associazione per tab chat attiva quando identificabile, switch Copilo
 
 Pacing ore lavorative/calendario/permessi, trend 📈 data solo se trend >100% e prima reset, task/modelli (API Ollama non fornisce task: Altro/Non classificato salvo tag manuale), guardrail separato, Router 60s Tech con modelli Ollama configurabili, storico SQLite schema v9 provider separato Copilot/Ollama. Mock test API, nessun account reale usato nei test.
 ![Dettaglio Ollama (dati di esempio)](images/ollama.png)
+
+## Timezone e lingua (0.2.1)
+
+Timezone IANA configurabile (`copilotCredits.timeZone`, vuoto = sistema, es. `Europe/Rome`): orario lavoro, calendario giorno locale, trend orario, esaurimento 📈 e **ore lavorative rimanenti fino al reset** in quel timezone con DST/ora legale. Reset Copilot 00:00 UTC = 01:00 Roma inverno / 02:00 ora legale; periodo Ollama balance convertito uguale. Dashboard/tooltip mostrano timezone, reset convertito e ore rimanenti. Lingua Italiano/English (`copilotCredits.language`: `auto` VS Code, `it`, `en`), date/numeri locale coerenti. Vedi [docs/Timezone-e-lingua.md](docs/Timezone-e-lingua.md).

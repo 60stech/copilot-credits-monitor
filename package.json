@@ -463,6 +463,21 @@
           ],
           "default": "global",
           "description": "Ambito scelta provider autocompletamento: globale o workspace corrente."
+        },
+        "copilotCredits.timeZone": {
+          "type": "string",
+          "default": "",
+          "description": "Timezone IANA per orario lavoro, calendario (giorno locale), trend/esaurimento e ore lavorative rimanenti fino al reset. Vuoto = timezone di sistema. Es. Europe/Rome: reset Copilot 00:00 UTC = 01:00 inverno / 02:00 ora legale. Invalido = sistema, dichiarato in dashboard/tooltip."
+        },
+        "copilotCredits.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "it",
+            "en"
+          ],
+          "default": "auto",
+          "description": "Lingua interfaccia: auto = lingua VS Code (inglese -> English, altrimenti Italiano), it = Italiano, en = English. Date/numeri locale coerente col timezone scelto."
         }
       },
       "title": "Copilot Credits Monitor"
@@ -497,7 +512,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
