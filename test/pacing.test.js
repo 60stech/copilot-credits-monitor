@@ -374,6 +374,7 @@ test('router 60s Tech preset, sezione gestita, backup rollback', () => {
   const plan = buildRouterPlan('Bilanciato', { historicalMonthCredits: 1000 });
   assert.equal(plan.estimatedMonthCredits, 800);
   assert.ok(plan.files[0].content.includes('name: Router 60s Tech'));
+  assert.ok(plan.files[0].content.includes('user-invocable: true'));
   assert.ok(plan.files[0].content.includes('Planning'));
   const merged = mergeManagedSection('Mio testo utente\n<!-- copilot-credits-router:start -->\nvecchio\n<!-- copilot-credits-router:end -->\nAltro mio testo\n', 'nuovo piano');
   assert.ok(merged.includes('Mio testo utente') && merged.includes('nuovo piano') && merged.includes('Altro mio testo') && !merged.includes('vecchio'));
