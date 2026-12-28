@@ -1,0 +1,18 @@
+# Copilot Credits Monitor — Wiki
+
+Wiki versionata nel repo (docs/): stessa cosa della GitHub Wiki, ma con storia git e revisione insieme al codice.
+
+- [Installazione](Installazione.md)
+- [Prima configurazione](Prima-configurazione.md)
+- [Dashboard e pacing giorni lavorativi](Dashboard-e-pacing.md)
+- [Autocompletamento](Autocompletamento.md)
+- [Breakdown modelli/task e import CSV](Breakdown-e-import-CSV.md)
+- [Limiti piani e aggiornamento automatico](Limiti-piani-e-aggiornamento.md)
+- [Privacy e sicurezza](Privacy-e-sicurezza.md)
+- [Storico, Insights e SQLite](Storico-Insights-SQLite.md)
+- [Problemi comuni / FAQ](FAQ.md)
+
+Guida PDF scaricabile: [guida-copilot-credits-monitor.pdf](guida-copilot-credits-monitor.pdf)
+- Click icona modelli: finestra dedicata **Modelli e task**. Click icona ⌨ Free: **Autocompletamento** dedicato.
+
+- [Ollama, provider chat corrente e autocompletamento separato](Ollama-e-provider.md)

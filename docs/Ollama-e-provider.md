@@ -1,0 +1,12 @@
+# Ollama e provider
+
+
+## Ollama, provider chat corrente e autocompletamento separato
+
+Provider selezionabile **Copilot / Ollama / Entrambi**. Ollama ufficiale: `GET https://ollama.com/api/balance` e `GET https://ollama.com/api/usage?range=30d&group_by=model` con Bearer API key; nuovo usage può apparire in ritardo, rate limit 10 richieste/minuto. **API key solo VS Code SecretStorage**: comando «imposta API key Ollama», mai settings, log, SQLite o globalState. Piani in `plans.json` aggiornabile: Pay as you go 0 $ a token, Pro 20 $/mese o 200 $/anno con 60 $ crediti uso/mese, Max 100 $/mese con 300 $, locale illimitato con statistiche dichiarate. Reset crediti inclusi secondo periodo `/api/balance`, giorno inizio abbonamento anche annuale, non 1° del mese. Legacy sessione/settimana percentuali residue mostrate senza inventare allowance. Pay as you go senza `ollamaBudgetUsd`: spesa/saldo acquistato, nessuna percentuale inventata.
+
+Status bar due indicatori principali sempre provider+piano: **🤖 chat** e **⌨ completions**, colori/trend 📈 indipendenti, tooltip separati. Esempi: chat Ollama Pro + completions Copilot Free 88% rimasti; chat Copilot Pro + completions Ollama locale ∞. Click 🤖 apre dropdown QuickPick chat Copilot/Ollama Pro/Ollama locale/Automatico con ✓ corrente e associazione per chat. Click ⌨ apre dropdown separato completions Copilot/Ollama cloud/Ollama locale/Nessuno, ambito globale/workspace; completions non è per singola chat. VS Code status bar non ha dropdown nativo: QuickPick ancorato al comando, dichiarato.
+
+Più chat: associazione per tab chat attiva quando identificabile, switch Copilot↔Ollama aggiornando status bar su cambio tab/editor. Limite API dichiarato: VS Code non espone id sessione chat generica, chat attiva generica o cambio modello picker; rilevamento reale solo richiesta al participant **Router 60s Tech** (`request.model`), altrimenti associazione manuale, ultimo usato o inferenza settings/modello, sempre etichettata, mai finta. Altro provider compatto o nascosto configurabile.
+
+Pacing ore lavorative/calendario/permessi, trend 📈 data solo se trend >100% e prima reset, task/modelli (API Ollama non fornisce task: Altro/Non classificato salvo tag manuale), guardrail separato, Router 60s Tech con modelli Ollama configurabili, storico SQLite schema v9 provider separato Copilot/Ollama. Mock test API, nessun account reale usato nei test.

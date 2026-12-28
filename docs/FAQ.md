@@ -1,0 +1,39 @@
+# Problemi comuni / FAQ
+**Status bar vuota / trattino:** nessuna sessione GitHub in VS Code o endpoint quota cambiato. Accedi a GitHub in VS Code, poi **Copilot Credits: aggiorna**.
+**Percentuale diversa dal sito GitHub:** l'entitlement account vince; controlla override e piano impostato, e la fonte limiti mostrata in dashboard.
+**Oggi % assente:** servono snapshot locali del giorno; si costruisce con i refresh.
+**Breakdown vuoto:** importa il CSV usage; l'endpoint quota dà solo il totale.
+**Completions illimitato:** normale nei piani pagati, fuori meter.
+**Cerchio rosso ma % mese bassa:** il colore usa anche il trend fine mese; tooltip e dashboard dicono la metrica determinante. Verde fino a 85%, arancione sopra 85%, rosso sopra 95% sulla peggiore tra attuale e trend.
+**Rettangoli modello vuoti:** importa il CSV usage; senza breakdown il plugin non inventa modelli o task.
+
+## Il guardrail blocca davvero Copilot?
+No. È un soft-lock volontario: avviso, stato bloccato e sblocco esplicito. Un'estensione VS Code non può vietare richieste Copilot né cambiare modello automaticamente.
+
+## Come seleziono Router 60s Tech?
+Applica il piano con «Copilot Credits: piano router modelli», apri Copilot Chat, selettore agente, scegli **Router 60s Tech**, scrivi la richiesta.
+
+## Come ripristino il Router 60s Tech predefinito/originale?
+Comando «Copilot Credits: ripristina Router 60s Tech predefinito» (anche pulsante dashboard e impostazioni guidate): anteprima diff, conferma, backup versione corrente, ripristino sole sezioni gestite dal template versionato incluso nel VSIX, modifiche fuori marcatori preservate. Annulla con «Copilot Credits: rollback piano router».
+
+Status bar default esteso: `● Copilot Pro 62% · oggi 126% · trend 88%`; Free: `● Copilot Free · completions 62% · 760 rimasti · trend 88%` (chat quota in tooltip/dashboard se disponibile). Piano da settings/entitlement con fonte dichiarata in tooltip; formato compatto/esteso in `copilotCredits.statusBarFormat`.
+
+Free: due icone separate in status bar, 🤖 modelli/chat e ⌨ completions, colori 85/95 indipendenti, tooltip separati, dashboard due sezioni/barre. Quota modelli non dichiarata/snapshot assente = `n/d`, mai percentuale inventata. Piani pagati: completions illimitato nascosto salvo `copilotCredits.showCompletionsStatusBar`.
+
+**Dove vedo task, storico e Insights?** Clicca l’icona modelli in status bar: finestra dedicata **Modelli e task**. Nel Free, l’icona ⌨ apre invece **Autocompletamento** dedicato.
+
+**Comprato il 10 gennaio, reset 1 febbraio?** I crediti pieni si dividono sulle sole giornate fino al reset se imposti `periodStartDate`: Pro 1.500/15 giorni lavorativi = 100/giorno. Senza data inizio il plugin usa il mese pieno e lo dichiara.
+
+**Ferie o permesso a metà mese?** Calendario nelle impostazioni guidate: marca i giorni, budget e media si ridistribuiscono subito.
+
+**Permesso 4 ore?** Su giornata 8h è mezza giornata lavorabile: ore periodo ridotte di 4, budget crediti/ora ricalcolato subito. Orario default 09:00-18:00 pausa 13:00-14:00 modificabile.
+
+## Come ottimizzo il contesto chat?
+
+Impostazioni guidate → «Ottimizzazione contesto chat» oppure comando piano router: scegli preset Risparmio/Bilanciato/Qualità, guarda anteprima diff, conferma. Il Router 60s Tech userà file rilevanti, limiti token per task, riassunto/compaction e nuova chat a cambio task. Le esclusioni `.copilotignore` sono proposte con backup/rollback ma non sono controllo ufficiale GitHub.
+
+## Perché vedo 📈 prima della data esaurimento?
+
+È l'icona trend: compare solo quando compare la data, trend >100% e data prima del reset, anche completions Free: `📈 gg/mm`.
+
+- [Ollama, provider chat corrente e autocompletamento separato](Ollama-e-provider.md)
