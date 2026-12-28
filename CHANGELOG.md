@@ -1,0 +1,21 @@
+## 0.2.0 — 2026-12-28
+- Ollama Pro/Max/Pay as you go/locale, API ufficiali balance/usage, SecretStorage, reset periodo abbonamento, provider Copilot/Ollama/Entrambi, status 🤖 chat e ⌨ completions separati provider+piano, dropdown QuickPick separati, associazione chat/switch, limite API VS Code dichiarato, SQLite v9 provider separato, mock test.
+
+- Ottimizzazione contesto chat Router 60s Tech/settings: preset Risparmio/Bilanciato/Qualità, riassunto sessione, file rilevanti solo, niente intero repo, limiti file/righe/token per task, contesto stabile prima del variabile, nuova chat a cambio task, compaction decisioni/file/errori, esclusioni grandi/binari/generati proposte `.copilotignore` con diff/conferma/backup/rollback e avviso non ufficiale GitHub, dashboard/Insights risparmio stimato dichiarato e contesto medio da token CSV reali. Icona 📈 prima data esaurimento solo quando data compare (trend >100 e prima reset), anche completions Free, status bar/dashboard/finestre/tooltip.
+# Changelog
+
+- Ripristino Router 60s Tech predefinito/originale di installazione: comando, pulsante dashboard e voce impostazioni guidate/menu rapido; template versionato `templates/router-60s-tech.default.json` incluso nel VSIX, anteprima diff, conferma, backup versione corrente, sole sezioni gestite ripristinate, modifiche utente fuori marcatori preservate, rollback annulla ripristino, log SQLite v8.
+
+- Periodo parziale da `periodStartDate` (acquisto 10 gen, reset 1 feb: crediti pieni sui soli giorni lavorativi fino al reset), media crediti/giorno lavorativo con formula trend trasparente e media calendario distinta, tabella crediti consumati ogni giorno con weekend/festività/fonte snapshot delta o CSV e assenti dichiarati, calendario settings cliccabile festività/ferie/permessi con salvataggio settings/SQLite, ridistribuzione immediata e precompilazione mese successivo su conferma.
+## 0.1.0 — 2026-12-28
+- Data probabile di esaurimento crediti solo quando trend fine mese >100% e data calcolata prima di reset/scadenza piano (uguale/successiva: nessun trend/data di esaurimento, proiezione normale visibile): data/ora locale stimata in tooltip, dashboard e Modelli e task, data breve configurabile in status bar; stessa logica per completions Free in icona ⌨/tooltip, dashboard e Autocompletamento. Trend ≤100% nessuna data, già esaurito dichiarato.
+- Click icona modelli apre finestra dedicata Modelli e task (task, rettangoli in scala piano, giornaliero mese corrente, storico aggregato, Insights); click ⌨ Free apre Autocompletamento dedicato. Command separati e navigazione finestre.
+- Cerchio colore status bar/dashboard dalla metrica peggiore tra % attuale e trend fine mese: verde fino a 85%, arancione sopra 85%, rosso sopra 95%, soglie configurabili validate. Immagine status bar ingrandita leggibile da telefono. Dashboard con rettangoli per modello segmentati per tipologia task, legenda e valori accessibili.
+- Prima versione: status bar mese/oggi, dashboard pacing giorni lavorativi, proiezione, budget ricalcolato, sezione completions/chat, breakdown modelli/task da CSV usage, config remota plans.json con fallback, snapshot locali giornalieri.
+- Categorie task Planning/Ricerche/Programmazione/Debug/Progettazione/Altro con classificazione trasparente, rettangoli task×modello e toggle modelli×task, SQLite task_category.
+- Guardrail soft-lock 100/110/120 con sblocco esplicito/log/reset, auto-calibratura costi medi e tetti suggeriti.
+- Piano di router 60s Tech: profilo selezionabile Router 60s Tech, preset, diff/conferma/backup/rollback, sezione gestita.
+
+Free: due icone separate in status bar, 🤖 modelli/chat e ⌨ completions, colori 85/95 indipendenti, tooltip separati, click 🤖 apre Modelli e task dedicato, click ⌨ apre Autocompletamento dedicato. Quota modelli non dichiarata/snapshot assente = `n/d`, mai percentuale inventata. Piani pagati: completions illimitato nascosto salvo `copilotCredits.showCompletionsStatusBar`.
+
+- Calcolo primario in ore lavorative: orario esplicito 09:00-18:00 pausa 13:00-14:00 default modificabile, permesso a ore (4h/8 mezza giornata), calendario anytime con override orario singolo giorno, crediti/ora budget/media, trend orario reale da snapshot refresh, tabella ore/crediti giorno, guida principiante con esempi numerici.
