@@ -1,3 +1,8 @@
+## 0.2.8 — 2026-12-28
+- Fix overflow status bar: formato default ora **compatto intelligente** con **un solo item combinato AI+completions**, niente selettore provider/completions/Ollama separati visibili. Esempi: Free `🟢 🤖 Free 4% 8/200 ↗12% · 🟠 ⌨ 88% 1760/2000 ↗94%`, Pro `🟢 🤖 Pro 62% 930/1500 ↗88% · 🟢 ⌨ ∞`, provider diversi `🟢 🤖 Ollama Pro 42% $25.20/$60.00 ↗70% · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%`.
+- **Due cerchi indipendenti** anche nel combinato: colore AI e colore completions calcolati separatamente con soglie 85/95 su max(percentuale attuale, trend). Rimasti completions, oggi, provider/modello completi, fonti/reset nel tooltip completo. Click item principale: menu Dashboard, seleziona provider chat, seleziona provider completions, impostazioni, refresh.
+- Formato **esteso** resta opzionale con item separati, priorita' adiacenti main 1000 > completions 999 > Ollama 998 > selettore 997; selettore nascosto salvo `currentChatProviderDisplay=entrambi-uguali`, completions pagato illimitato separato solo con `showCompletionsStatusBar`, niente richiami duplicati che riaccendono item nascosti.
+
 ## 0.2.7 — 2026-12-28
 - Status bar AI principale/Free mostra crediti o richieste usati/totale quando entitlement noto: es. `🤖 Copilot Free 4% · 8/200 usati · trend 12%`, Pro `62% · 930/1500 usati · trend 88%`; compatto altro provider incluso. Entitlement assente/illimitato: nessun valore inventato.
 - Completions obbligatoriamente percentuale + usati/totale + rimasti + trend quando noti: es. `⌨ Copilot Free · completions 62% · 1240/2000 usati · 760 rimasti · trend 88%`, anche formato compatto. Ollama cloud AI/completions mostra `$ usati/$ totale` e rimasti in completions.

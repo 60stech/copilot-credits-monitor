@@ -288,13 +288,13 @@
             "esteso",
             "compatto"
           ],
-          "default": "esteso",
-          "description": "Formato status bar AI: esteso piano + % mese + usati/totale + oggi + trend; compatto piano + % + usati/totale + trend (oggi nel tooltip). Completions sempre % + usati/totale + rimasti + trend quando noti; Free AI/completions separati."
+          "default": "compatto",
+          "description": "Formato status bar: compatto (default) un solo item combinato AI+completions con due cerchi indipendenti, % + usati/totale + trend per segmento, rimasti/oggi/provider completi nel tooltip, click menu; esteso item separati AI/completions con priorita main>completions e selettore nascosto salvo entrambi-uguali."
         },
         "copilotCredits.showCompletionsStatusBar": {
           "type": "boolean",
           "default": false,
-          "description": "Mostra icona completions separata anche nei piani pagati (illimitato). Nel Free e sempre visibile."
+          "description": "Solo formato esteso: mostra icona completions separata anche nei piani pagati illimitati. Nel compatto completions e sempre nel segmento combinato; nel Free esteso e sempre visibile."
         },
         "copilotCredits.showExhaustionInStatusBar": {
           "type": "boolean",
@@ -384,7 +384,7 @@
             "both"
           ],
           "default": "copilot",
-          "description": "Provider monitorato: Copilot, Ollama cloud/locale, Entrambi con icone status bar separate."
+          "description": "Provider monitorato: Copilot, Ollama cloud/locale, Entrambi. Compatto mostra AI corrente+completions in un item; esteso puo mostrare Ollama separato."
         },
         "copilotCredits.ollamaPlan": {
           "type": "string",
@@ -442,7 +442,7 @@
             "entrambi-uguali"
           ],
           "default": "evidenzia-altro-compatto",
-          "description": "Status bar provider chat corrente: evidenzia provider corrente, altro compatto o nascosto configurabile."
+          "description": "Solo formato esteso: selettore provider chat separato visibile solo con entrambi-uguali; compatto e altri valori lo nascondono per evitare duplicazioni/overflow. Provider chat si seleziona dal menu item principale."
         },
         "copilotCredits.currentChatModelManual": {
           "type": "string",
@@ -517,7 +517,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.7",
+  "version": "0.2.8",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
