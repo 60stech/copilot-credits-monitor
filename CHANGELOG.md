@@ -1,3 +1,8 @@
+## 0.2.9 — 2026-12-28
+- Fix Ollama locale mostrato come **Ollama Pro budget n/d**: segmento AI compatto/esteso distingue sempre `ollama-local` da `ollama-cloud`. Chat locale corrente mostra `🟢 🤖 Ollama locale ∞` anche con `ollamaPlan=pro`; esempio `🟢 🤖 Ollama locale ∞ · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%`.
+- Ollama cloud esplicito senza API key/balance mostra n/d dichiarato (`⚪ 🤖 Ollama Pro n/d`) mantenendo sempre segmento completions e secondo cerchio indipendente, anche in formato esteso.
+- Provider Entrambi/sconosciuto: inferenza cloud debole senza balance non sostituisce quota Copilot disponibile con Ollama Pro n/d. Selezionare chat Ollama locale preserva piano cloud salvato; riselezionare cloud lo ripristina.
+
 ## 0.2.8 — 2026-12-28
 - Fix overflow status bar: formato default ora **compatto intelligente** con **un solo item combinato AI+completions**, niente selettore provider/completions/Ollama separati visibili. Esempi: Free `🟢 🤖 Free 4% 8/200 ↗12% · 🟠 ⌨ 88% 1760/2000 ↗94%`, Pro `🟢 🤖 Pro 62% 930/1500 ↗88% · 🟢 ⌨ ∞`, provider diversi `🟢 🤖 Ollama Pro 42% $25.20/$60.00 ↗70% · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%`.
 - **Due cerchi indipendenti** anche nel combinato: colore AI e colore completions calcolati separatamente con soglie 85/95 su max(percentuale attuale, trend). Rimasti completions, oggi, provider/modello completi, fonti/reset nel tooltip completo. Click item principale: menu Dashboard, seleziona provider chat, seleziona provider completions, impostazioni, refresh.

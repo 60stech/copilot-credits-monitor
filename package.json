@@ -384,7 +384,7 @@
             "both"
           ],
           "default": "copilot",
-          "description": "Provider monitorato: Copilot, Ollama cloud/locale, Entrambi. Compatto mostra AI corrente+completions in un item; esteso puo mostrare Ollama separato."
+          "description": "Provider monitorato: Copilot, Ollama cloud/locale, Entrambi. Compatto mostra AI corrente+completions in un item distinguendo Ollama locale ∞ da Ollama cloud; inferenza debole cloud senza balance non sostituisce quota Copilot disponibile. Esteso puo mostrare altro provider separato."
         },
         "copilotCredits.ollamaPlan": {
           "type": "string",
@@ -396,7 +396,7 @@
             "legacy"
           ],
           "default": "pro",
-          "description": "Piano Ollama. Pro 20$/mese o 200$/anno con 60$ crediti uso/mese, Max 100$/mese con 300$, Pay as you go 0$ a token, locale illimitato. Balance API account ha precedenza."
+          "description": "Piano Ollama cloud/locale. Pro 20$/mese o 200$/anno con 60$ crediti uso/mese, Max 100$/mese con 300$, Pay as you go 0$ a token, locale illimitato. Selezionare una chat Ollama locale non sovrascrive il piano cloud salvato: status mostra Ollama locale ∞. Balance API account ha precedenza."
         },
         "copilotCredits.ollamaIncludedUsdOverride": {
           "type": "number",
@@ -517,7 +517,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.8",
+  "version": "0.2.9",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
