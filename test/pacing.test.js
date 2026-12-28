@@ -659,7 +659,7 @@ test('calendario marcature ridistribuiscono budget e media trend', () => {
 
 test('SQLite marcature calendario v4', async () => {
   const { CreditsDb, SCHEMA_VERSION } = require('../out/db');
-  assert.equal(SCHEMA_VERSION, 9);
+  assert.equal(SCHEMA_VERSION, 10);
   const db = await CreditsDb.open('/tmp/copilot-calendar-test.sqlite');
   db.saveDayMark('2027-01-21', 'ferie');
   db.saveDayMark('2027-01-22', 'permesso');
@@ -735,7 +735,7 @@ test('orario esplicito default 9-18 pausa13-14 e override giorno', () => {
 
 test('SQLite permesso ore e orario giorno v7 migrazione vecchia marcatura', async () => {
   const { CreditsDb, SCHEMA_VERSION } = require('../out/db');
-  assert.equal(SCHEMA_VERSION, 9);
+  assert.equal(SCHEMA_VERSION, 10);
   const db = await CreditsDb.open('/tmp/copilot-permesso-ore-test.sqlite');
   db.saveDayMark('2027-01-22', 'permesso', 4);
   db.saveDayMark('2027-01-25', 'permesso'); // vecchia senza ore
@@ -774,7 +774,7 @@ test('ripristino Router 60s Tech predefinito: template, preservazione utente, ba
   assert.ok(fs2.readFileSync(path2.join(root, '.github/agents/router-60s-tech.agent.md'), 'utf8').includes('piano personalizzato vecchio'));
   assert.equal(fs2.readFileSync(path2.join(root, '.github/instructions/copilot-credits-router.instructions.md'), 'utf8'), 'Istruzione utente senza marcatori da preservare\n');
   const { CreditsDb, SCHEMA_VERSION } = require('../out/db');
-  assert.equal(SCHEMA_VERSION, 9);
+  assert.equal(SCHEMA_VERSION, 10);
   const dbFile = path2.join(root, 'test.sqlite');
   const db = await CreditsDb.open(dbFile);
   db.logRouterApplication(plan.preset, restored.backupDir, 'restore-default', plan.templateVersion);
@@ -931,7 +931,7 @@ test('status compatto combinato: due cerchi indipendenti AI/completions colori d
   const fs = require('fs');
   const ext = fs.readFileSync('src/extension.ts', 'utf8');
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.version, '0.2.11');
+  assert.equal(pkg.version, '0.2.12');
   assert.equal(pkg.contributes.configuration.properties['copilotCredits.statusBarFormat'].default, 'compatto');
   assert.match(ext, /function updateCompactStatusBar[\s\S]*currentProviderStatusBar\.hide\(\);[\s\S]*completionsStatusBar\.hide\(\);[\s\S]*ollamaStatusBar\.hide\(\);/);
   assert.match(ext, /statusBar\.command = 'copilotCredits\.quickMenu'/);
@@ -1201,4 +1201,210 @@ test('0.2.11 refresh aggiorna calendario/dashboard aperti senza perdere vista/me
   assert.match(ext, /function updateStatusBar[\s\S]*updateStatusBarUnsafe\(context\);\s*rerenderOpenPanels\(context\);/);
   assert.match(ext, /calendarOffset/);
   assert.match(ext, /copilotCredits\.calendarView/);
+});
+
+test('0.2.12 attribuzione stimata delta refresh modello noto/sconosciuto/reset', () => {
+  const { buildEstimatedAttribution, refreshDeltaCredits } = require('../out/modelAttribution');
+  const prev = { at: '2026-12-28T17:00:00Z', remaining: 192, entitlement: 200, resetDate: '2027-01-01' };
+  const curr = { at: '2026-12-28T17:15:00Z', remaining: 190, entitlement: 200, resetDate: '2027-01-01' };
+  const known = buildEstimatedAttribution({ prev, curr, current: { provider: 'copilot', model: 'Claude Sonnet 4.5', source: 'chat-participant' }, sessionCategory: 'Debug', timeZone: 'Europe/Rome' });
+  assert.deepEqual([known.credits, known.model, known.task, known.date, known.source], [2, 'Claude Sonnet 4.5', 'Debug', '2026-12-28', 'stima-delta-refresh']);
+  const unknown = buildEstimatedAttribution({ prev, curr, current: { provider: 'unknown', model: '' }, timeZone: 'Europe/Rome' });
+  assert.deepEqual([unknown.model, unknown.task], ['Non classificato', 'Altro/Non classificato']);
+  const ollamaChat = buildEstimatedAttribution({ prev, curr, current: { provider: 'ollama-local', model: 'qwen3:8b' }, timeZone: 'Europe/Rome' });
+  assert.equal(ollamaChat.model, 'Non classificato');
+  // Reset / entitlement change / primo snapshot / delta zero: nessuna attribuzione inventata.
+  assert.equal(refreshDeltaCredits(prev, { ...curr, remaining: 200 }), null);
+  assert.equal(refreshDeltaCredits(prev, { ...curr, resetDate: '2027-02-01' }), null);
+  assert.equal(refreshDeltaCredits(prev, { ...curr, entitlement: 1500, remaining: 1490 }), null);
+  assert.equal(refreshDeltaCredits(null, curr), null);
+  assert.equal(refreshDeltaCredits(prev, { ...curr, remaining: 192 }), null);
+});
+
+test('0.2.12 SQLite stime dedupe, CSV/API riconciliano senza doppio conteggio', async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { CreditsDb } = require('../out/db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccm-0212-'));
+  const db = await CreditsDb.open(path.join(dir, 'test.sqlite'));
+  const est = { date: '2026-12-28', month: '2026-12', timestamp: '2026-12-28T17:15:00Z', model: 'Claude Sonnet 4.5', task: 'Debug', credits: 2, classificationSource: 'manual', attributionKey: 'k1' };
+  assert.equal(db.insertEstimatedBreakdown(est), true);
+  assert.equal(db.insertEstimatedBreakdown(est), false);
+  assert.equal(db.breakdownRows('copilot', '2026-12').length, 1);
+  // CSV ufficiale stessa data sostituisce stima: totale 8, non 10.
+  const csv = 'date,model,task,credits\n2026-12-28,GPT-5,Programmazione,8\n';
+  const rows = [{ date: '2026-12-28', model: 'GPT-5', task: 'Programmazione', credits: 8, classificationSource: 'csv' }];
+  assert.equal(db.importBreakdown(rows, csv, new Date('2026-12-28T18:00:00Z')).imported, true);
+  let live = db.breakdownRows('copilot', '2026-12');
+  assert.deepEqual(live.map((r) => [r.model, r.credits, r.source]), [['GPT-5', 8, 'csv-import']]);
+  assert.equal(db.dailyUsage('copilot').find((d) => d.day === '2026-12-28').credits, 8);
+  // Reimport stesso file dedupe hash.
+  assert.equal(db.importBreakdown(rows, csv, new Date('2026-12-28T18:00:00Z')).imported, false);
+  // API ufficiale sostituisce CSV/stime data coperta, totale non duplicato.
+  db.replaceOfficialApiBreakdown('2026-12', [{ date: '2026-12-28', model: 'GPT-5', task: 'Altro/Non classificato', credits: 9, inputTokens: 300, outputTokens: 120, cacheTokens: 100 }], new Date('2026-12-28T19:00:00Z'));
+  live = db.breakdownRows('copilot', '2026-12');
+  assert.deepEqual(live.map((r) => [r.model, r.credits, r.source]), [['GPT-5', 9, 'github-api-ufficiale']]);
+  assert.equal(db.dailyUsage('copilot').find((d) => d.day === '2026-12-28').credits, 9);
+  db.close(); fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('0.2.12 sync ufficiale mock API, 403 e vuoto dichiarati', async () => {
+  const { fetchOfficialAiUsage, parseAiCreditUsage } = require('../out/githubUsage');
+  const item = { product: 'Copilot AI Credits', sku: 'AI Credit', model: 'GPT-5', unitType: 'ai-credits', grossQuantity: 100, grossAmount: 1, netQuantity: 0, netAmount: 0, tokenInput: 300, tokenOutput: 120, tokenCacheRead: 80, tokenCacheWrite: 20 };
+  assert.deepEqual(parseAiCreditUsage({ usageItems: [item] }, '2026-12-28').map((r) => [r.model, r.credits, r.inputTokens, r.cacheTokens]), [['GPT-5', 100, 300, 100]]);
+  const seen = [];
+  const okFetch = async (url, init) => {
+    seen.push([url, init.headers['X-GitHub-Api-Version']]);
+    if (url.endsWith('/user')) return { ok: true, status: 200, json: async () => ({ login: 'christian' }) };
+    if (url.includes('day=28')) return { ok: true, status: 200, json: async () => ({ usageItems: [item] }) };
+    if (url.includes('day=')) return { ok: true, status: 200, json: async () => ({ usageItems: [] }) };
+    return { ok: true, status: 200, json: async () => ({ usageItems: [item] }) };
+  };
+  const ok = await fetchOfficialAiUsage({ token: 'test-token', now: new Date(2026, 11, 28), fetchFn: okFetch });
+  assert.equal(ok.status, 'ok'); assert.equal(ok.rows.length, 1); assert.equal(ok.rows[0].date, '2026-12-28');
+  assert.ok(seen.every(([, v]) => v === '2026-03-10'));
+  assert.ok(seen.some(([u]) => u.includes('/users/christian/settings/billing/ai_credit/usage?year=2026&month=12')));
+  const forbidden = await fetchOfficialAiUsage({ token: 'x', now: new Date(2026, 11, 28), fetchFn: async (url) => url.endsWith('/user')
+    ? { ok: true, status: 200, json: async () => ({ login: 'christian' }) }
+    : { ok: false, status: 403, json: async () => ({ message: 'forbidden' }) } });
+  assert.equal(forbidden.status, 'forbidden'); assert.match(forbidden.message, /Plan \(read\)|Free/);
+  const empty = await fetchOfficialAiUsage({ token: 'x', now: new Date(2026, 11, 28), fetchFn: async (url) => url.endsWith('/user')
+    ? { ok: true, status: 200, json: async () => ({ login: 'christian' }) }
+    : { ok: true, status: 200, json: async () => ({ usageItems: [] }) } });
+  assert.equal(empty.status, 'empty'); assert.match(empty.message, /vuoto|Free/);
+});
+
+test('0.2.12 dashboard Modelli live stimato/ufficiale, istruzioni CSV e sync', () => {
+  const fs = require('fs');
+  const { breakdownFromRows } = require('../out/csv');
+  const { renderDashboard } = require('../out/dashboard');
+  const { computePacing } = require('../out/pacing');
+  const breakdown = breakdownFromRows([
+    { date: '2026-12-28', model: 'Claude Sonnet 4.5', task: 'Debug', credits: 2, sourceKind: 'estimated', timestamp: '2026-12-28T17:15:00Z' },
+    { date: '2026-12-27', model: 'GPT-5', task: 'Altro/Non classificato', credits: 8, sourceKind: 'official', timestamp: '2026-12-28T18:00:00Z' },
+  ], 'live');
+  assert.deepEqual([breakdown.estimatedCredits, breakdown.officialCredits, breakdown.updatedAt], [2, 8, '2026-12-28T18:00:00Z']);
+  const html = renderDashboard({
+    view: 'models', planLabel: 'Free', entitlement: 200, remaining: 190,
+    pacing: computePacing({ entitlement: 200, remaining: 190, now: new Date(2026, 11, 28, 18) }),
+    resetDate: '2027-01-01', fetchedAt: '2026-12-28T17:15:00Z', stale: false, error: null,
+    series: [], breakdown, sampleData: false, officialSyncStatus: 'Endpoint ufficiale vuoto Free: fallback stima delta.',
+  });
+  assert.match(html, /stimato \(delta refresh\) 2\.0 crediti/);
+  assert.match(html, /ufficiale \(CSV GitHub\) 8\.0 crediti/);
+  assert.match(html, /ultimo aggiornamento breakdown/);
+  assert.match(html, /Settings &gt; Billing/);
+  assert.match(html, /AI usage/);
+  assert.match(html, /Get usage report/);
+  assert.match(html, /Email me the report/);
+  assert.match(html, /max 31 giorni/);
+  assert.match(html, /valido 24h/);
+  assert.match(html, /command:copilotCredits\.importCsv/);
+  assert.match(html, /command:copilotCredits\.syncOfficialUsage/);
+  assert.match(html, /command:copilotCredits\.setGitHubPat/);
+  assert.match(html, /assente per Free/);
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  assert.match(ext, /liveCopilotBreakdown\(context\)/);
+  assert.match(ext, /syncOfficialUsage\(context\)\.then\(\(\) => updateStatusBar\(context\)\)/);
+  assert.match(ext, /GITHUB_PAT_SECRET_KEY/);
+  assert.doesNotMatch(ext, /cfg\(\)\.update\('githubPat'/);
+});
+
+test('0.2.12 coerenza calendario 11.1 usati, oggi >=0.0, non attribuiti 11.1', () => {
+  const { monthAttribution, deltaOnDay } = require('../out/snapshots');
+  const { renderCalendarHtml } = require('../out/calendar');
+  // Primo snapshot remaining 188.9/200: delta oggi 0, usati mese 11.1.
+  let d = deltaOnDay([{ at: '2026-12-28T17:00:00Z', remaining: 188.9, entitlement: 200 }], '2026-12-28', 'Europe/Rome');
+  assert.equal(d.credits, 0); assert.ok(Math.abs(d.unattributedCredits - 11.1) < 1e-9);
+  let a = monthAttribution({ usedMonth: 11.1, attributedDays: 0, todayDetected: 0, month: '2026-12' });
+  assert.deepEqual([a.usedMonth, a.todayDetected, a.unattributedCredits], [11.1, 0, 11.1]);
+  // Poi remaining 186.9: oggi >=2.0, non attribuiti 9.1.
+  d = deltaOnDay([
+    { at: '2026-12-28T17:00:00Z', remaining: 188.9, entitlement: 200 },
+    { at: '2026-12-28T17:15:00Z', remaining: 186.9, entitlement: 200 },
+  ], '2026-12-28', 'Europe/Rome');
+  assert.equal(d.credits, 2);
+  // Formula somma esatta: usati 13.1 - attribuiti noti 2 = 11.1 da ripartire
+  // (i 2 rilevati oggi sono aggiuntivi rispetto agli 11.1 pre-snapshot).
+  a = monthAttribution({ usedMonth: 13.1, attributedDays: 2, todayDetected: 2, month: '2026-12' });
+  assert.ok(Math.abs(a.unattributedCredits - 11.1) < 1e-9);
+  const html = renderCalendarHtml({ year: 2026, month0: 11, marks: {}, workdays: [1,2,3,4,5], nonce: 'x', isNextMonth: false, view: 'credits',
+    summary: { monthUsedCredits: 11.1, todayDetectedCredits: 0, todayCredits: 0, unattributedCredits: 0, distributedCredits: 11.1, attributionMode: 'worked-absent', manualAttributionCredits: 0, periodWorkdays: 22, dailyBudgetBase: 9.1, avgPerWorkdayElapsed: 0, projectedPercent: 5.6, exhaustionText: null },
+    usage: { '2026-12-28': { date: '2026-12-28', credits: 0, budget: 9.1, estimated: true, lowerBound: true, unattributedCredits: 11.1, source: 'snapshot delta' } } });
+  assert.match(html, /usati mese 11,1/);
+  assert.match(html, /rilevati oggi 0,0/);
+  assert.match(html, /non attribuiti 0,0/);
+  assert.match(html, /Giorni lavorati senza dato/);
+  assert.match(html, /Data installazione/);
+  assert.match(html, /Attribuisci a oggi/);
+  assert.match(html, /attributeUnattributedToday/);
+});
+
+test('0.2.12 attribuisci a oggi 11.1, refresh somma delta, annulla, persistenza SQLite', async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { monthAttribution } = require('../out/snapshots');
+  const { renderCalendarHtml } = require('../out/calendar');
+  const { CreditsDb } = require('../out/db');
+  // Dopo scelta: oggi=11.1 unattributed=0.
+  let a = monthAttribution({ usedMonth: 11.1, attributedDays: 0, todayDetected: 0, manualAttribution: 11.1, month: '2026-12' });
+  assert.deepEqual([a.todayCredits, a.unattributedCredits], [11.1, 0]);
+  // Refresh delta 2 (used 13.1, detected 2): oggi 13.1, nessun duplicato.
+  a = monthAttribution({ usedMonth: 13.1, attributedDays: 2, todayDetected: 2, manualAttribution: 11.1, month: '2026-12' });
+  assert.ok(Math.abs(a.todayCredits - 13.1) < 1e-9); assert.equal(a.unattributedCredits, 0);
+  // Se CSV/API attribuiscono poi 11.1 a giorni reali, manuale si azzera.
+  a = monthAttribution({ usedMonth: 13.1, attributedDays: 13.1, todayDetected: 2, manualAttribution: 11.1, month: '2026-12' });
+  assert.deepEqual([a.manualAttribution, a.todayCredits, a.unattributedCredits], [0, 2, 0]);
+  const html = renderCalendarHtml({ year: 2026, month0: 11, marks: {}, workdays: [1,2,3,4,5], nonce: 'x', isNextMonth: false, view: 'credits',
+    summary: { monthUsedCredits: 11.1, todayDetectedCredits: 0, todayCredits: 11.1, unattributedCredits: 0, manualAttributionCredits: 11.1, periodWorkdays: 22, dailyBudgetBase: 9.1, avgPerWorkdayElapsed: 0, projectedPercent: 5.6, exhaustionText: null },
+    usage: { '2026-12-28': { date: '2026-12-28', credits: 11.1, budget: 9.1, estimated: true, lowerBound: false, unattributedCredits: 0, source: 'snapshot delta+attribuzione manuale stimata a oggi' } } });
+  assert.match(html, /attribuiti manualmente a oggi \(stimato\/manuale\) 11,1/);
+  assert.match(html, /Annulla attribuzione a oggi/);
+  assert.match(html, /undoAttributionToday/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccm-manual-'));
+  const db = await CreditsDb.open(path.join(dir, 'test.sqlite'));
+  db.saveManualAttribution('2026-12-28', 11.1);
+  assert.equal(db.manualAttribution('2026-12-28'), 11.1);
+  db.saveManualAttribution('2026-12-28', null);
+  assert.equal(db.manualAttribution('2026-12-28'), 0);
+  db.close(); fs.rmSync(dir, { recursive: true, force: true });
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  assert.match(ext, /attributeUnattributedToday[\s\S]*showWarningMessage[\s\S]*Attribuisci a oggi/);
+  assert.match(ext, /MANUAL_ATTRIBUTION_KEY/);
+  assert.match(ext, /saveManualAttribution\(todayKey\(\), totalManual\)/);
+  assert.match(ext, /rerenderOpenPanels\(context\)/);
+});
+
+test('0.2.12 ripartizione non attribuiti giorni assenti pesi ore esclusioni somma esatta', () => {
+  const fs = require('fs');
+  const { distributeUnattributed } = require('../out/snapshots');
+  const { dayWorkHoursMap } = require('../out/calendar');
+  // 11.1 su 3 giorni assenti pesi 8/8/4 (permesso 4h): somma esatta 11.1.
+  const dist = distributeUnattributed(11.1, [
+    { date: '2026-12-21', weight: 8 }, { date: '2026-12-22', weight: 8 }, { date: '2026-12-23', weight: 4 },
+  ]);
+  assert.ok(Math.abs(Object.values(dist).reduce((a, b) => a + b, 0) - 11.1) < 1e-9);
+  assert.ok(Math.abs(dist['2026-12-21'] - 4.44) < 1e-9);
+  assert.ok(Math.abs(dist['2026-12-23'] - 2.22) < 1e-9);
+  // Esclusioni: weekend/festivo/ferie peso 0, permesso proporzionale.
+  const hours = dayWorkHoursMap({
+    marks: { '2026-12-24': 'ferie', '2026-12-25': 'festivita', '2026-12-28': 'permesso' },
+    permessoHours: { '2026-12-28': 4 }, schedules: {}, standardHours: 8,
+    workdays: [1,2,3,4,5], holidays: ['2026-12-25'],
+    from: new Date(2026, 11, 24), to: new Date(2026, 11, 28),
+  });
+  assert.equal(hours['2026-12-28'], 4);
+  const eligible = distributeUnattributed(11.1, [
+    { date: '2026-12-24', weight: 0 }, { date: '2026-12-25', weight: 0 },
+    { date: '2026-12-26', weight: 0 }, { date: '2026-12-28', weight: hours['2026-12-28'] },
+  ]);
+  assert.deepEqual(Object.keys(eligible), ['2026-12-28']);
+  assert.equal(eligible['2026-12-28'], 11.1);
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  const cal = fs.readFileSync('src/calendar.ts', 'utf8');
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.match(ext, /worked-absent/); assert.match(ext, /installation-date/);
+  assert.match(ext, /stimato · dato assente/);
+  assert.match(ext, /unattributedAttributionMode/);
+  assert.match(cal, /Giorni lavorati senza dato/);
+  assert.match(cal, /Data installazione/);
+  assert.equal(pkg.contributes.configuration.properties['copilotCredits.unattributedAttributionMode'].default, 'worked-absent');
 });
