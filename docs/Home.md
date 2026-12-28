@@ -5,7 +5,7 @@ Wiki versionata nel repo (docs/): stessa cosa della GitHub Wiki, ma con storia g
 - [Installazione](Installazione.md)
 - [Prima configurazione](Prima-configurazione.md)
 - [Dashboard e pacing giorni lavorativi](Dashboard-e-pacing.md)
-- [Calendario e ore lavorative: festività, ferie, permessi a ore](Calendario-e-ore-lavorative.md)
+- [Calendario e ore lavorative: festività, ferie, permessi 1h/2h/4h o qualsiasi ora](Calendario-e-ore-lavorative.md)
 - [Autocompletamento](Autocompletamento.md)
 - [Breakdown modelli/task e import CSV](Breakdown-e-import-CSV.md)
 - [Limiti piani e aggiornamento automatico](Limiti-piani-e-aggiornamento.md)

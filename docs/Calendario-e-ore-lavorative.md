@@ -1,6 +1,6 @@
 # Calendario e ore lavorative
 
-![Calendario mese corrente con festività, ferie e permesso 4 ore (dati di esempio)](../images/calendar.png)
+![Calendario mese corrente con festività, ferie e permessi 1h, 2h e 4h (dati di esempio)](../images/calendar.png)
 
 Il budget crediti non viene diviso per i giorni del calendario, ma per le **ore in cui lavori davvero**. Così weekend, festività, ferie e permessi non falsano media giornaliera, trend e previsione di esaurimento.
 
@@ -27,10 +27,11 @@ Apri **Impostazioni guidate → Calendario mese corrente**, oppure il comando `C
 
 ## Permesso a ore
 
-Il permesso si indica in ore e si sottrae dalla giornata standard:
+Il permesso si indica in ore e si sottrae dalla giornata standard. Non è fisso a 4h: puoi inserire **qualsiasi valore da 0 alle ore della giornata**, intero o decimale (1h, 2h, 1,5h, 4h, 6h...). Nell'immagine:
 
-- Permesso **2h** su giornata da 8h → restano **6h** lavorabili.
-- Permesso **4h** su giornata da 8h → restano **4h** lavorabili (giorno 15 nell'immagine).
+- Permesso **1h** il 9 dicembre su giornata da 8h → restano **7h** lavorabili.
+- Permesso **2h** il 14 dicembre → restano **6h** lavorabili.
+- Permesso **4h** il 15 dicembre → restano **4h** lavorabili.
 - Permesso **8h** → **0h**, come ferie.
 
 ## Orario diverso per un singolo giorno
@@ -44,10 +45,10 @@ Dicembre 2026, dati di esempio dichiarati, piano Copilot Pro con **1.500 crediti
 1. Giorni lunedì–venerdì nel mese: **23**.
 2. Festività nei giorni feriali: 8 e 25 dicembre → **−2 giorni**.
 3. Ferie: 24 e 31 dicembre → **−2 giorni**.
-4. Giornate piene residue: 18 × 8h = **144h**.
-5. Giorno con permesso 4h il 15 dicembre: restano **4h**.
-6. Ore lavorabili totali: 144 + 4 = **148h**.
-7. Budget: 1.500 ÷ 148 = **10,14 crediti/ora**, cioè **81,1 crediti** per giornata piena da 8h e **40,5 crediti** per il giorno con permesso 4h.
+4. Giornate piene residue: 16 × 8h = **128h**.
+5. Permessi: 1h il 9 (restano 7h), 2h il 14 (restano 6h), 4h il 15 (restano 4h) = **17h**.
+6. Ore lavorabili totali: 128 + 17 = **145h**.
+7. Budget: 1.500 ÷ 145 = **10,34 crediti/ora**, cioè **82,8 crediti** per giornata piena da 8h, **72,4** il giorno con permesso 1h, **62,1** con permesso 2h e **41,4** con permesso 4h.
 
 Se aggiungi un giorno di ferie, le ore scendono e il budget per ora sale: gli stessi crediti si distribuiscono su meno ore. Se invece lavori un sabato e lo marchi lavorativo, le ore salgono e il budget per ora scende.
 
