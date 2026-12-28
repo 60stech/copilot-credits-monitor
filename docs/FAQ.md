@@ -11,7 +11,7 @@
 No. È un soft-lock volontario: avviso, stato bloccato e sblocco esplicito. Un'estensione VS Code non può vietare richieste Copilot né cambiare modello automaticamente.
 
 ## Come seleziono Router 60s Tech?
-Applica il piano con «Copilot Credits: piano router modelli», apri Copilot Chat, selettore agente, scegli **Router 60s Tech**, scrivi la richiesta.
+Se non lo vedi: comando **«Copilot Credits: installa Router 60s Tech nella selezione agenti»** (conferma, backup se esiste, scrive `~/.copilot/agents/router-60s-tech.agent.md`), poi apri una **nuova** Copilot Chat, selettore agente, scegli **Router 60s Tech**. Alternativa workspace: «Copilot Credits: piano router modelli». Participant chat: `@router60stech`.
 
 ## Come ripristino il Router 60s Tech predefinito/originale?
 Comando «Copilot Credits: ripristina Router 60s Tech predefinito» (anche pulsante dashboard e impostazioni guidate): anteprima diff, conferma, backup versione corrente, ripristino sole sezioni gestite dal template versionato incluso nel VSIX, modifiche fuori marcatori preservate. Annulla con «Copilot Credits: rollback piano router».
@@ -37,3 +37,5 @@ Impostazioni guidate → «Ottimizzazione contesto chat» oppure comando piano r
 È l'icona trend: compare solo quando compare la data, trend >100% e data prima del reset, anche completions Free: `📈 gg/mm`.
 
 - [Ollama, provider chat corrente e autocompletamento separato](Ollama-e-provider.md)
+
+**Timezone e lingua?** `copilotCredits.timeZone` IANA vuoto=sistema (Europe/Rome: reset Copilot 01:00 inverno/02:00 ora legale, ore lavorative rimanenti fino al reset in dashboard/tooltip); `copilotCredits.language` auto/it/en. [Dettagli](Timezone-e-lingua.md).
