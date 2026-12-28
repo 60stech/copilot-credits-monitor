@@ -39,3 +39,7 @@ Impostazioni guidate → «Ottimizzazione contesto chat» oppure comando piano r
 - [Ollama, provider chat corrente e autocompletamento separato](Ollama-e-provider.md)
 
 **Timezone e lingua?** `copilotCredits.timeZone` IANA vuoto=sistema (Europe/Rome: reset Copilot 01:00 inverno/02:00 ora legale, ore lavorative rimanenti fino al reset in dashboard/tooltip); `copilotCredits.language` auto/it/en. [Dettagli](Timezone-e-lingua.md).
+
+
+## Perché vedo Ollama Pro budget n/d se uso Ollama locale?
+Dalla **0.2.9** non deve succedere: chat Ollama locale corrente mostra `🟢 🤖 Ollama locale ∞` anche se `ollamaPlan=pro`, perché locale e cloud sono provider distinti e selezionare la chat locale preserva il piano cloud salvato. `⚪ 🤖 Ollama Pro n/d` compare solo per chat Ollama cloud esplicita senza API key/balance/budget; in quel caso il segmento completions con secondo cerchio resta visibile. In Entrambi, se il provider chat è sconosciuto o inferito debolmente come cloud senza balance e la quota Copilot è disponibile, la status resta su Copilot invece di sostituirla con Ollama Pro n/d.
