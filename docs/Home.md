@@ -17,3 +17,5 @@ Guida PDF scaricabile: [guida-copilot-credits-monitor.pdf](guida-copilot-credits
 - Click icona modelli: finestra dedicata **Modelli e task**. Click icona ⌨ Free: **Autocompletamento** dedicato.
 
 - [Ollama, provider chat corrente e autocompletamento separato](Ollama-e-provider.md)
+
+- [Timezone e lingua / Timezone and language](Timezone-e-lingua.md)
