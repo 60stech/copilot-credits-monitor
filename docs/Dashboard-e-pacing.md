@@ -1,4 +1,8 @@
 # Dashboard e pacing giorni lavorativi
+
+![Calendario mese corrente con festività, ferie e permesso 4 ore (dati di esempio)](../images/calendar.png)
+
+Calendario, orario 09:00-18:00 pausa 13:00-14:00, permessi a ore ed esempio crediti/ora: [Calendario e ore lavorative](Calendario-e-ore-lavorative.md).
 Budget giorno base = crediti piano / giorni lavorativi del mese. Esempio Pro: 1.500 crediti, 22 giorni lavorativi → 68,2 crediti/giorno. % oggi = consumo di oggi (da snapshot locali) / budget base. Proiezione fine mese = ritmo medio per giorno lavorativo trascorso × giorni lavorativi totali. Budget ricalcolato = rimanenti / giorni lavorativi rimasti (incluso oggi se lavorativo): il numero da rispettare da ora in poi. **Data probabile di esaurimento**: solo quando il trend fine mese supera il 100% **e** la data calcolata cade prima del reset/scadenza piano dichiarato dall'endpoint quota (se assente, fine mese), il plugin indica data e ora locale stimate in cui i crediti rimanenti finiscono al ritmo medio per giorno lavorativo trascorso, con consumo modellato uniforme nelle giornate lavorative configurate e festività/weekend esclusi. Visibile in tooltip status bar, dashboard e finestra Modelli e task; in status bar solo icona trend + data `📈 28/12`, testo «previsione esaurimento» solo in tooltip/dashboard/finestre (anche formato compatto), disattivabile con `copilotCredits.showExhaustionInStatusBar`. Trend ≤100% oppure stima uguale/successiva al reset/scadenza: la proiezione fine mese normale resta visibile, ma nessun trend/data di esaurimento. Crediti già esauriti: dichiarato «già esauriti», nessuna data futura inventata. Weekend e festività configurate non contano come giorni di budget.
 
 ## Cerchio colore 85/95

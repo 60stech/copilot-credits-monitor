@@ -1,0 +1,68 @@
+# Calendario e ore lavorative
+
+![Calendario mese corrente con festività, ferie e permesso 4 ore (dati di esempio)](../images/calendar.png)
+
+Il budget crediti non viene diviso per i giorni del calendario, ma per le **ore in cui lavori davvero**. Così weekend, festività, ferie e permessi non falsano media giornaliera, trend e previsione di esaurimento.
+
+## Orario predefinito
+
+- Inizio lavoro: **09:00**
+- Pausa: **13:00–14:00**
+- Fine lavoro: **18:00**
+- Ore lavorabili al giorno: **8**
+
+Puoi cambiare inizio, fine e pausa nelle impostazioni guidate. Esempio: 08:30–17:30 con pausa 13:00–14:00 dà sempre 8 ore; 09:00–17:00 con pausa di un'ora ne dà 7.
+
+## Tipi di giorno nel calendario
+
+Apri **Impostazioni guidate → Calendario mese corrente**, oppure il comando `Copilot Credits: calendario festività/ferie/permessi`. Seleziona un tipo, poi clicca i giorni. Puoi modificare il mese corrente in qualsiasi momento, anche giorni passati e futuri: budget, media, trend, guardrail e previsione esaurimento si ricalcolano subito.
+
+| Tipo | Ore lavorabili | Quando usarlo |
+|---|---:|---|
+| Giorno lavorativo | orario completo, default 8h | giornata normale |
+| Weekend / Non lavorativo | 0h | sabato, domenica o giorno libero |
+| Festività | 0h | festa nazionale o locale |
+| Ferie | 0h | giornata intera di ferie |
+| Permesso | ore residue | permesso parziale, vedi sotto |
+
+## Permesso a ore
+
+Il permesso si indica in ore e si sottrae dalla giornata standard:
+
+- Permesso **2h** su giornata da 8h → restano **6h** lavorabili.
+- Permesso **4h** su giornata da 8h → restano **4h** lavorabili (giorno 15 nell'immagine).
+- Permesso **8h** → **0h**, come ferie.
+
+## Orario diverso per un singolo giorno
+
+Ogni giorno può avere inizio, fine e pausa diversi dal predefinito, senza cambiare gli altri giorni. Esempio: un giorno 09:00–15:00 con pausa 13:00–14:00 vale 5 ore; con permesso di 2 ore restano **3 ore lavorabili**. Undo, reset del singolo giorno, reset del mese e storico delle marcature sono disponibili; le marcature sono salvate nelle impostazioni e nel database SQLite locale.
+
+## Esempio numerico completo (immagine sopra)
+
+Dicembre 2026, dati di esempio dichiarati, piano Copilot Pro con **1.500 crediti**:
+
+1. Giorni lunedì–venerdì nel mese: **23**.
+2. Festività nei giorni feriali: 8 e 25 dicembre → **−2 giorni**.
+3. Ferie: 24 e 31 dicembre → **−2 giorni**.
+4. Giornate piene residue: 18 × 8h = **144h**.
+5. Giorno con permesso 4h il 15 dicembre: restano **4h**.
+6. Ore lavorabili totali: 144 + 4 = **148h**.
+7. Budget: 1.500 ÷ 148 = **10,14 crediti/ora**, cioè **81,1 crediti** per giornata piena da 8h e **40,5 crediti** per il giorno con permesso 4h.
+
+Se aggiungi un giorno di ferie, le ore scendono e il budget per ora sale: gli stessi crediti si distribuiscono su meno ore. Se invece lavori un sabato e lo marchi lavorativo, le ore salgono e il budget per ora scende.
+
+## Trend orario e previsione esaurimento
+
+Durante la giornata il trend usa le ore lavorative **già trascorse** secondo il tuo orario, pausa esclusa: alle 12:00 con inizio 09:00 sono trascorse 3 ore, non mezza giornata. Fuori orario il trend resta fermo, salvo consumo reale registrato.
+
+La data probabile di esaurimento compare con icona 📈 solo se il trend supera il 100% **e** la data stimata cade prima del reset del piano. Se il trend è entro il 100%, o la data cade dopo il reset, nessuna icona e nessun allarme: resta la normale proiezione di fine periodo.
+
+## Periodo parziale
+
+Se il piano parte a metà mese, il periodo va dalla data di inizio al reset successivo e le ore lavorabili sono solo quelle di quel tratto. Esempio: inizio 10 gennaio, reset 1 febbraio, 15 giorni lavorativi × 8h = 120h; con 1.500 crediti il budget è **12,50 crediti/ora**. La data di inizio si imposta nelle impostazioni; se non è nota, il plugin usa il mese intero e lo dichiara, senza inventare date.
+
+## Mese successivo
+
+Il pulsante di precompilazione propone weekend e festività italiane note del mese successivo solo dopo tua conferma. Le ferie e i permessi li aggiungi tu quando li conosci, anche a mese iniziato.
+
+Vedi anche: [Dashboard e pacing](Dashboard-e-pacing.md) · [Prima configurazione](Prima-configurazione.md) · [Home wiki](Home.md)
