@@ -864,7 +864,7 @@ test('provider corrente mapping, inferenza, switch sessione Copilot Ollama, drop
   assert.equal(mapModelToProvider({ id: 'glm-5.3:cloud' }), 'ollama-cloud');
   assert.equal(mapModelToProvider({ id: 'qwen3:8b', localModels: ['qwen3:8b'] }), 'ollama-local');
   assert.equal(mapModelToProvider({ id: 'claude-sonnet-4' }), 'unknown');
-  assert.equal(inferCurrentProvider({ participant: { provider: 'ollama-cloud', source: 'chat-participant' }, manual: { provider: 'copilot', source: 'manual' } }).provider, 'ollama-cloud');
+  assert.equal(inferCurrentProvider({ participant: { provider: 'ollama-cloud', source: 'chat-participant' }, manual: { provider: 'copilot', source: 'manual' } }).provider, 'copilot');
   let map = {};
   const copilotTab = chatTabIdentity({ label: 'Chat Copilot', viewType: 'chat' });
   const ollamaTab = chatTabIdentity({ label: 'Chat Ollama', viewType: 'chat' });
@@ -931,7 +931,7 @@ test('status compatto combinato: due cerchi indipendenti AI/completions colori d
   const fs = require('fs');
   const ext = fs.readFileSync('src/extension.ts', 'utf8');
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.version, '0.2.10');
+  assert.equal(pkg.version, '0.2.11');
   assert.equal(pkg.contributes.configuration.properties['copilotCredits.statusBarFormat'].default, 'compatto');
   assert.match(ext, /function updateCompactStatusBar[\s\S]*currentProviderStatusBar\.hide\(\);[\s\S]*completionsStatusBar\.hide\(\);[\s\S]*ollamaStatusBar\.hide\(\);/);
   assert.match(ext, /statusBar\.command = 'copilotCredits\.quickMenu'/);
@@ -1075,7 +1075,7 @@ test('status bar fail-safe visibilita placeholder id nomi errore sanitizzato', (
   assert.match(ext, /createStatusBarItem\(STATUS_BAR_IDS\.completions, vscode\.StatusBarAlignment\.Right, STATUS_BAR_PRIORITIES\.completions\)/);
   assert.match(ext, /statusBar\.name = STATUS_BAR_NAMES\.main/);
   // Wrapper fail-safe per compatto ed esteso: errore -> fallback visibile.
-  assert.match(ext, /function updateStatusBar\(context: vscode\.ExtensionContext\): void \{\s+try \{\s+updateStatusBarUnsafe\(context\);\s+\/\/ Invariante finale[\s\S]*?statusBar\.show\(\);\s+\} catch \(error\) \{\s+showStatusBarFallback\(error\);/);
+  assert.match(ext, /function updateStatusBar\(context: vscode\.ExtensionContext\): void \{\s+try \{\s+updateStatusBarUnsafe\(context\);\s+rerenderOpenPanels\(context\);\s+\/\/ Invariante finale[\s\S]*?statusBar\.show\(\);\s+\} catch \(error\) \{\s+showStatusBarFallback\(error\);/);
   assert.match(ext, /function showStatusBarFallback\(error: unknown\)[\s\S]*statusBar\.text = STATUS_BAR_FALLBACK[\s\S]*safeStatusBarError\(error\)[\s\S]*statusBar\.show\(\)/);
   assert.doesNotMatch(ext, /statusBar\.hide\(\)/);
 });
@@ -1122,4 +1122,83 @@ test('brand 60s Tech icona activity bar hover tooltip azioni', () => {
   assert.match(ext, /class BrandActionsProvider[\s\S]*Dashboard[\s\S]*Impostazioni[\s\S]*Calendario/);
   assert.match(ext, /registerTreeDataProvider\('copilotCredits\.actions', new BrandActionsProvider\(\)\)/);
   assert.doesNotMatch(ext, /statusBar\.hide\(\)/);
+});
+
+
+test('0.2.11 provider stale: participant/manual/last altra chat non vincono su Copilot', () => {
+  const fs = require('fs');
+  const { chatTabIdentity, associateSessionProvider, resolveSessionProvider } = require('../out/sessionProvider');
+  const { resolveAiStatusKind } = require('../out/statusProvider');
+  const now = new Date('2026-12-28T18:00:00Z');
+  const copilotTab = chatTabIdentity({ label: 'Chat Copilot', viewType: 'chat' });
+  const ollamaTab = chatTabIdentity({ label: 'Chat Ollama', viewType: 'chat' });
+  const oldParticipant = { provider: 'ollama-cloud', model: 'glm:cloud', source: 'chat-participant', updatedAt: '2026-12-28T10:00:00Z', sessionKey: ollamaTab.key };
+  // Participant vecchio/altra tab + quota Copilot -> Copilot.
+  assert.equal(resolveSessionProvider({ activeTab: copilotTab, participant: oldParticipant, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'copilot');
+  assert.equal(resolveSessionProvider({ activeTab: null, participant: { ...oldParticipant, sessionKey: null }, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'copilot');
+  // Manuale Copilot stessa chat vince participant Ollama stale.
+  const manualCopilot = { provider: 'copilot', model: 'Copilot', source: 'manual', updatedAt: now.toISOString(), sessionKey: copilotTab.key };
+  assert.equal(resolveSessionProvider({ activeTab: copilotTab, manual: manualCopilot, participant: oldParticipant, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'copilot');
+  // Manuale/last Ollama legacy globale non vince su tab diversa.
+  assert.equal(resolveSessionProvider({ activeTab: copilotTab, manual: { provider: 'ollama-cloud', source: 'manual', updatedAt: now.toISOString() }, lastUsed: oldParticipant, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'copilot');
+  // Modalita' Copilot forza Copilot anche con associazione Ollama stessa tab.
+  let map = associateSessionProvider({}, copilotTab, { provider: 'ollama-cloud', source: 'manual', updatedAt: now.toISOString() });
+  assert.equal(resolveSessionProvider({ activeTab: copilotTab, associations: map, providerMode: 'copilot', copilotQuotaAvailable: true, now }).current.provider, 'copilot');
+  assert.equal(resolveAiStatusKind({ providerMode: 'copilot', currentProvider: 'ollama-cloud', currentSource: 'manual', copilotQuotaAvailable: true }), 'copilot');
+  // Both/unknown + quota Copilot -> Copilot, mai Ollama Pro n/d.
+  assert.equal(resolveSessionProvider({ activeTab: copilotTab, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'copilot');
+  // Ollama esplicito recente/manual stessa chat resta Ollama.
+  map = associateSessionProvider({}, ollamaTab, { provider: 'ollama-cloud', source: 'manual', updatedAt: now.toISOString() });
+  assert.equal(resolveSessionProvider({ activeTab: ollamaTab, associations: map, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'ollama-cloud');
+  const recentParticipant = { provider: 'ollama-cloud', source: 'chat-participant', updatedAt: '2026-12-28T17:50:00Z', sessionKey: ollamaTab.key };
+  assert.equal(resolveSessionProvider({ activeTab: ollamaTab, participant: recentParticipant, providerMode: 'both', copilotQuotaAvailable: true, now }).current.provider, 'ollama-cloud');
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  assert.match(ext, /resetChatProviderAssociations/);
+  assert.match(ext, /Reset associazioni provider/);
+  assert.match(ext, /selected\.sessionKey = tab\?\.isChatLike \? tab\.key : null/);
+});
+
+test('0.2.11 calendario oggi: baseline, primo snapshot, non attribuiti, timezone Roma', () => {
+  const fs = require('fs');
+  const { deltaOnDay } = require('../out/snapshots');
+  const { aggregateDays } = require('../out/history');
+  const { renderCalendarHtml } = require('../out/calendar');
+  const tz = 'Europe/Rome';
+  // Primo snapshot oggi: usato mese 8, delta rilevato 0 + 8 non attribuiti.
+  let d = deltaOnDay([{ at: '2026-12-28T17:00:00Z', remaining: 192, entitlement: 200 }], '2026-12-28', tz);
+  assert.deepEqual([d.credits, d.unattributedCredits, d.lowerBound, d.estimated], [0, 8, true, true]);
+  // Snapshot ieri remaining 200, oggi 192 -> oggi 8 con baseline.
+  d = deltaOnDay([
+    { at: '2026-12-27T17:00:00Z', remaining: 200, entitlement: 200 },
+    { at: '2026-12-28T17:00:00Z', remaining: 192, entitlement: 200 },
+  ], '2026-12-28', tz);
+  assert.deepEqual([d.credits, d.unattributedCredits, d.lowerBound, d.estimated], [8, 0, false, false]);
+  // Primo oggi 192 poi 190 -> oggi >=2 stimato + 8 non attribuiti.
+  d = deltaOnDay([
+    { at: '2026-12-28T09:00:00Z', remaining: 192, entitlement: 200 },
+    { at: '2026-12-28T17:00:00Z', remaining: 190, entitlement: 200 },
+  ], '2026-12-28', tz);
+  assert.deepEqual([d.credits, d.unattributedCredits, d.lowerBound, d.estimated], [2, 8, true, true]);
+  // Timezone: 23:30Z = 00:30 Roma giorno successivo.
+  const days = aggregateDays([{ at: '2026-12-28T23:30:00Z', remaining: 192, entitlement: 200 }], tz);
+  assert.equal(days[0].day, '2026-12-29'); assert.equal(days[0].unattributedCredits, 8);
+  const html = renderCalendarHtml({ year: 2026, month0: 11, marks: {}, workdays: [1,2,3,4,5], summary: null, nonce: 'x', isNextMonth: false, view: 'credits', usage: { '2026-12-28': { date: '2026-12-28', credits: 2, budget: 10, estimated: true, lowerBound: true, unattributedCredits: 8, source: 'snapshot delta' } } });
+  assert.match(html, /≥2,0 crediti/);
+  assert.match(html, /\+8,0 non attribuiti prima del primo snapshot/);
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  const db = fs.readFileSync('src/db.ts', 'utf8');
+  assert.match(ext, /deltaOnDay\(pruned, todayKey\(\), uiTimeZone\(\)\)/);
+  assert.match(ext, /usedOnDay\(snaps, todayKey\(\), uiTimeZone\(\)\)/);
+  assert.match(db, /used_delta=MAX\(daily_usage\.used_delta, excluded\.used_delta\)/);
+});
+
+test('0.2.11 refresh aggiorna calendario/dashboard aperti senza perdere vista/mese', () => {
+  const fs = require('fs');
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  assert.match(ext, /function openCalendar\(context: vscode\.ExtensionContext, refreshQuota = true\)/);
+  assert.match(ext, /if \(refreshQuota\) void refresh\(context\);/);
+  assert.match(ext, /function rerenderOpenPanels[\s\S]*if \(calendarPanel\) renderCalendarPanel\(context\);[\s\S]*for \(const \[view, panel\] of panels\) renderDashboardPanel\(context, view, panel\);/);
+  assert.match(ext, /function updateStatusBar[\s\S]*updateStatusBarUnsafe\(context\);\s*rerenderOpenPanels\(context\);/);
+  assert.match(ext, /calendarOffset/);
+  assert.match(ext, /copilotCredits\.calendarView/);
 });
