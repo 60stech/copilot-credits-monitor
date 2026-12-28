@@ -114,6 +114,10 @@
       {
         "command": "copilotCredits.selectCompletionsProvider",
         "title": "Copilot Credits: seleziona provider autocompletamento"
+      },
+      {
+        "command": "copilotCredits.resetChatProviderAssociations",
+        "title": "Copilot Credits: reset associazioni provider chat"
       }
     ],
     "configuration": {
@@ -542,7 +546,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.10",
+  "version": "0.2.11",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
