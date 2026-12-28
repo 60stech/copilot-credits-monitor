@@ -108,3 +108,7 @@ Pacing ore lavorative/calendario/permessi, trend 📈 data solo se trend >100% e
 ## Timezone e lingua (0.2.1)
 
 Timezone IANA configurabile (`copilotCredits.timeZone`, vuoto = sistema, es. `Europe/Rome`): orario lavoro, calendario giorno locale, trend orario, esaurimento 📈 e **ore lavorative rimanenti fino al reset** in quel timezone con DST/ora legale. Reset Copilot 00:00 UTC = 01:00 Roma inverno / 02:00 ora legale; periodo Ollama balance convertito uguale. Dashboard/tooltip mostrano timezone, reset convertito e ore rimanenti. Lingua Italiano/English (`copilotCredits.language`: `auto` VS Code, `it`, `en`), date/numeri locale coerenti. Vedi [docs/Timezone-e-lingua.md](docs/Timezone-e-lingua.md).
+
+**Vista calendario crediti (0.2.2):** dropdown Pianificazione / Crediti consumati / Entrambi. Ogni data mostra crediti e % budget giornaliero, verde ≤85%, arancio >85%, rosso >95%, assente dichiarato, completions Free separate, tooltip provider/task/fonte. Dati snapshot delta, CSV e SQLite, giorno locale nel timezone configurato.
+
+![Calendario crediti](images/calendar-credits.png)

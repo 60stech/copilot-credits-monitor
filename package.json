@@ -81,7 +81,7 @@
       },
       {
         "command": "copilotCredits.openCalendar",
-        "title": "Copilot Credits: calendario festività/ferie/permessi"
+        "title": "Copilot Credits: calendario festivit\u00e0/ferie/permessi"
       },
       {
         "command": "copilotCredits.setProvider",
@@ -262,7 +262,7 @@
           "enum": [
             "Risparmio",
             "Bilanciato",
-            "Qualità"
+            "Qualit\u00e0"
           ],
           "default": "Bilanciato",
           "description": "Preset piano router modelli per categoria task."
@@ -361,7 +361,7 @@
           "enum": [
             "Risparmio",
             "Bilanciato",
-            "Qualità"
+            "Qualit\u00e0"
           ],
           "default": "Bilanciato",
           "description": "Preset ottimizzazione contesto chat Router 60s Tech: file rilevanti solo, niente intero repo, limiti righe/token stimati per task, riassunto sessione/compaction, nuova chat a cambio task, contesto stabile prima del variabile."
@@ -512,7 +512,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.1",
+  "version": "0.2.2",
   "dependencies": {
     "sql.js": "^1.17.0"
   },

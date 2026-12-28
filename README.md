@@ -97,3 +97,7 @@ Multiple chats use active chat-tab association when identifiable and switch Copi
 ## Timezone and language (0.2.1)
 
 Configurable IANA timezone (`copilotCredits.timeZone`, empty = system, e.g. `Europe/Rome`): work schedule, calendar local day, hourly trend, exhaustion 📈 and **work hours remaining until reset** in that timezone with DST. Copilot reset 00:00 UTC = 01:00 Rome winter / 02:00 daylight saving; Ollama balance period converted the same way. Dashboard/status tooltip show timezone, converted reset and remaining work hours. Interface language Italiano/English (`copilotCredits.language`: `auto` VS Code, `it`, `en`), locale-aware dates/numbers. See [docs/Timezone-e-lingua.md](docs/Timezone-e-lingua.md).
+
+**Calendar credits view (0.2.2):** dropdown Planning / Credits consumed / Both. Each date shows credits and % of daily budget, green ≤85%, orange >85%, red >95%, absent declared, Free completions separate, tooltip provider/task/source. Data from snapshot delta, CSV and SQLite, local day in configured timezone.
+
+![Calendar credits view](images/calendar-credits.png)
