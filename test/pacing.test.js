@@ -86,7 +86,7 @@ test('data probabile esaurimento: solo trend oltre 100, festività e weekend', (
   // sabato 19: consumo riparte lunedi 21
   const sat = computePacing({ entitlement: 1500, remaining: 100, now: new Date(2026, 11, 19, 10, 0) });
   assert.equal(sat.estimatedExhaustionDate, '2026-12-21');
-  assert.match(formatExhaustion(sat), /📈 previsione esaurimento crediti: lun 21\/12\/2026 ore 18:00 \(ora locale, stima/);
+  assert.match(formatExhaustion(sat), /📈 previsione esaurimento crediti: lun 21\/12\/2026 ore 18:00 \(UTC \(UTC\+00:00\), ora locale, stima/);
   assert.equal(formatExhaustionShort(sat), '21/12');
   // già esaurito: stato dedicato, nessuna data futura inventata
   const done = computePacing({ entitlement: 1500, remaining: 0, now: new Date(2026, 11, 16, 18) });
@@ -155,6 +155,24 @@ test('quota response parsing', () => {
   assert.equal(q.premium.remaining, 900);
   assert.equal(q.completions.unlimited, true);
   assert.equal(q.quotaResetDate, '2027-01-01');
+});
+
+test('quota AI Credits: premium has_quota false, bucket vivo chat usato 4%', () => {
+  const q = parseQuotaResponse({ quota_reset_date: '2027-01-01', quota_snapshots: {
+    premium_interactions: { has_quota: false, entitlement: 0, remaining: 0, quota_remaining: 0, percent_remaining: 0 },
+    chat: { has_quota: true, entitlement: 1500, quota_remaining: 1440, percent_remaining: 96, credits_used: 0 },
+    completions: { unlimited: true, entitlement: 0, remaining: 0, percent_remaining: 100 },
+  } });
+  assert.equal(q.premium.sourceBucket, 'chat');
+  assert.equal(q.premium.entitlement, 1500);
+  assert.equal(q.premium.remaining, 1440);
+  assert.equal((q.premium.entitlement - q.premium.remaining) / q.premium.entitlement * 100, 4);
+  assert.equal(q.completions.unlimited, true);
+});
+
+test('quota: remaining assente usa quota_remaining/percent, mai exhausted inventato', () => {
+  const q = parseQuotaResponse({ quota_snapshots: { premium_interactions: { entitlement: 1500, percent_remaining: 96 } } });
+  assert.equal(q.premium.remaining, 1440);
 });
 
 test('snapshot: consumo del giorno', () => {
@@ -451,7 +469,7 @@ test('dashboard, Modelli e task e Autocompletamento Free mostrano data probabile
   const base = { planLabel: 'pro', entitlement: 1500, remaining: 300, pacing, resetDate: null, fetchedAt: '2026-12-16', stale: false, error: null, series: [], breakdown: null, sampleData: true };
   for (const view of ['dashboard', 'models']) {
     const html = renderDashboard({ ...base, view });
-    assert.ok(html.includes('📈 previsione esaurimento crediti: lun 21/12/2026 ore 18:00 (ora locale, stima'), view);
+    assert.ok(html.includes('📈 previsione esaurimento crediti: lun 21/12/2026 ore 18:00 (UTC (UTC+00:00), ora locale, stima'), view);
   }
   const calm = renderDashboard({ ...base, view: 'dashboard', remaining: 750, pacing: computePacing({ entitlement: 1500, remaining: 750, now: new Date(2026, 11, 16, 18) }) });
   assert.ok(!calm.includes('📈') && !calm.includes('data probabile esaurimento'));
@@ -460,7 +478,7 @@ test('dashboard, Modelli e task e Autocompletamento Free mostrano data probabile
     series: [], breakdown: null, sampleData: true,
     completions: { entitlement: 2000, remaining: 100, percentRemaining: 5, unlimited: false }, chat: null });
   assert.ok(freeHtml.includes('📈 previsione esaurimento completions:'));
-  assert.ok(freeHtml.includes('(ora locale, stima al ritmo medio dei giorni lavorativi)'));
+  assert.ok(freeHtml.includes('ora locale, stima al ritmo medio dei giorni lavorativi)'));
   // Trend >100 ma esaurimento stimato dopo reset: proiezione normale visibile,
   // nessuna data/allarme esaurimento in dashboard e Modelli e task.
   const afterResetPacing = computePacing({ entitlement: 1500, remaining: 300, now: new Date(2026, 11, 16, 18), resetAt: new Date(2026, 11, 17, 12) });
@@ -598,6 +616,8 @@ test('calendario marcature ridistribuiscono budget e media trend', () => {
   assert.ok(html.includes('aria-label="21 gennaio 2027: Ferie'));
   assert.ok(html.includes('Ridistribuzione immediata'));
   assert.ok(html.includes('Tab + Invio/Spazio'));
+  assert.ok(html.includes('data-current="ferie"'));
+  assert.ok(html.includes("b.dataset.current === paint && paint !== 'lavorativo' ? 'lavorativo' : paint"));
 });
 
 test('SQLite marcature calendario v4', async () => {
@@ -629,6 +649,8 @@ test('calendario anytime giorni passati undo e storico marcature', async () => {
 
 test('permesso ore peso frazionario e validazione', () => {
   const { dayWeight, validatePermessoHours, normalizePermessoHours, nonWorkingDates, dayWeights, dayTypeLabel } = require('../out/calendar');
+  assert.equal(dayWeight('permesso', 1, 8), 0.875);
+  assert.equal(dayWeight('permesso', 1.5, 8), 0.8125);
   assert.equal(dayWeight('permesso', 4, 8), 0.5);
   assert.equal(dayWeight('permesso', 2, 8), 0.75);
   assert.equal(dayWeight('permesso', 8, 8), 0);
@@ -826,4 +848,70 @@ test('chat e completions provider diversi, esempi Free Ollama Pro e locale Copil
   assert.equal(formatCompletionsIndicator({ circle: '🟠', provider: 'copilot', planLabel: 'Free', percentUsed: 88, remaining: 240, trendPercent: 97, exhaustionShort: '30/12' }), '🟠 ⌨ Copilot Free · completions 88% · 240 rimasti · trend 97% · 📈 30/12');
   assert.equal(formatChatIndicator({ circle: '🟢', providerLabel: 'Copilot', planLabel: 'Pro', percentUsed: 62, trendPercent: 80 }), '🟢 🤖 Copilot Pro 62% · trend 80%');
   assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'ollama-local', planLabel: 'Locale', percentUsed: null, remaining: null, unlimited: true }), '⌨ Ollama locale Locale · completions ∞');
+});
+
+test('timezone Europe/Rome: reset Copilot UTC convertito e ore lavorative rimanenti', () => {
+  const { formatResetRemaining } = require('../out/pacing');
+  // 28/12/2026 14:17 Roma (13:17 UTC), reset 1/1/2027 00:00 UTC = 01:00 Roma.
+  const p = computePacing({ entitlement: 1500, remaining: 750, now: new Date('2026-12-28T13:17:00Z'), resetAt: '2027-01-01', timeZone: 'Europe/Rome', language: 'it' });
+  assert.equal(p.timeZone, 'Europe/Rome');
+  assert.match(p.resetLocalLabel, /01\/01\/2027.*01:00/);
+  // 28/12 restano 14:17-18 pausa finita = 3,72h; 29,30,31 pieni 8h = 27,72h.
+  assert.ok(Math.abs(p.remainingWorkHoursUntilReset - (3 + 43/60 + 24)) < 0.02, String(p.remainingWorkHoursUntilReset));
+  assert.match(formatResetRemaining(p), /Europe\/Rome \(UTC\+01:00\).*ore lavorative rimanenti fino al reset/);
+});
+
+test('timezone DST: ora legale Roma offset +02 e giorno locale diverso da UTC', () => {
+  const { dateKeyInTimeZone, zonedWallToInstant, timeZoneLabel } = require('../out/timezone');
+  assert.match(timeZoneLabel('Europe/Rome', new Date('2026-07-01T00:00:00Z')), /UTC\+02:00/);
+  assert.match(timeZoneLabel('Europe/Rome', new Date('2026-01-01T00:00:00Z')), /UTC\+01:00/);
+  // 31/12 23:30 UTC = 1/1 00:30 Roma: giorno calendario locale 2027-01-01.
+  assert.equal(dateKeyInTimeZone(new Date('2026-12-31T23:30:00Z'), 'Europe/Rome'), '2027-01-01');
+  // Reset 1/7 00:00 UTC = 02:00 Roma ora legale.
+  const p = computePacing({ entitlement: 1500, remaining: 750, now: new Date('2026-06-30T10:00:00Z'), resetAt: '2026-07-01', timeZone: 'Europe/Rome' });
+  assert.match(p.resetLocalLabel, /01\/07\/2026.*02:00/);
+  // Wall 9:00 nel giorno salto DST 29/3/2026 Roma = 07:00 UTC.
+  assert.equal(zonedWallToInstant(2026, 2, 29, 9, 0, 0, 'Europe/Rome').toISOString(), '2026-03-29T07:00:00.000Z');
+  // Timezone invalido: sistema dichiarato, nessun crash.
+  const bad = computePacing({ entitlement: 1500, remaining: 750, now: new Date('2026-12-28T13:17:00Z'), timeZone: 'Marte/Olympus' });
+  assert.equal(bad.timeZoneInvalid, true);
+});
+
+test('ore rimanenti cap reset a meta giornata Ollama e permesso', () => {
+  const { workHoursBetweenInstants, resolveWorkSchedule } = require('../out/pacing');
+  // Lun 28/12/2026 10:00 Roma -> reset 12:00 Roma stesso giorno: 2h.
+  const h = workHoursBetweenInstants(new Date('2026-12-28T09:00:00Z'), new Date('2026-12-28T11:00:00Z'), 'Europe/Rome', [1,2,3,4,5], new Set(), {}, {}, 8, resolveWorkSchedule({}), {});
+  assert.ok(Math.abs(h - 2) < 0.001);
+  // Permesso 4h (dayHours 4): proporzionale, 1h sulle 2.
+  const hp = workHoursBetweenInstants(new Date('2026-12-28T09:00:00Z'), new Date('2026-12-28T11:00:00Z'), 'Europe/Rome', [1,2,3,4,5], new Set(), {}, { '2026-12-28': 4 }, 8, resolveWorkSchedule({}), {});
+  assert.ok(Math.abs(hp - 1) < 0.001);
+});
+
+test('i18n Italiano/English: risoluzione, dizionario completo, dashboard/status EN', () => {
+  const { resolveLanguage, t, missingTranslations, formatNumber } = require('../out/i18n');
+  assert.equal(resolveLanguage('auto', 'en'), 'en');
+  assert.equal(resolveLanguage('auto', 'it'), 'it');
+  assert.equal(resolveLanguage('auto', 'fr'), 'it');
+  assert.equal(resolveLanguage('en', 'it'), 'en');
+  assert.equal(resolveLanguage('it', 'en'), 'it');
+  assert.deepEqual(missingTranslations(), []);
+  assert.equal(t('en', 'workHoursRemaining'), 'work hours remaining until reset');
+  assert.equal(formatNumber('it', 12345.5, 1), '12.345,5');
+  assert.equal(formatNumber('en', 12345.5, 1), '12,345.5');
+  const { renderDashboard } = require('../out/dashboard');
+  const pacing = computePacing({ entitlement: 1500, remaining: 300, now: new Date('2026-12-16T17:00:00Z'), timeZone: 'Europe/Rome', language: 'en' });
+  const html = renderDashboard({ view: 'dashboard', planLabel: 'pro', entitlement: 1500, remaining: 300, pacing, resetDate: '2027-01-01', fetchedAt: '2026-12-16T17:00:00Z', stale: false, error: null, series: [], breakdown: null, sampleData: true, language: 'en', timeZone: 'Europe/Rome' });
+  assert.ok(html.includes('lang="en"') && html.includes('work hours remaining until reset') && html.includes('Europe/Rome'));
+  const { formatStatusBar } = require('../out/statusbar');
+  assert.match(formatStatusBar({ circle: '🟢', planLabel: 'pro', monthPercent: 62, todayPercent: 126, trendPercent: 88, language: 'en' }), /today 126%/);
+  assert.match(formatStatusBar({ circle: '🟢', planLabel: 'pro', monthPercent: 62, todayPercent: 126, trendPercent: 88, language: 'it' }), /oggi 126%/);
+});
+
+test('calendario dropdown pianificazione crediti entrambi colori budget assente completions', () => {
+  const { renderCalendarHtml, usageColor, usagePercent } = require('../out/calendar');
+  assert.equal(usagePercent(85,100),85); assert.equal(usageColor(85),'#3fb950');
+  assert.equal(usageColor(86),'#d29922'); assert.equal(usageColor(95),'#d29922'); assert.equal(usageColor(96),'#f85149'); assert.equal(usageColor(null),'#6e7681');
+  const usage={'2026-12-15':{date:'2026-12-15',credits:96,budget:100,completions:120,completionsBudget:100,source:'CSV+SQLite',providerDetails:'Copilot, Ollama',taskDetails:'Debug/sonnet 50'}};
+  const html=renderCalendarHtml({year:2026,month0:11,marks:{'2026-12-15':'permesso'},permessoHours:{'2026-12-15':2},workdays:[1,2,3,4,5],summary:null,nonce:'x',isNextMonth:false,view:'both',usage,language:'en',timeZoneLabel:'Europe/Rome'});
+  assert.match(html,/Calendar view/); assert.match(html,/Credits consumed/); assert.match(html,/Both/); assert.match(html,/96\.0 credits · 96%/); assert.match(html,/120 completions · 120%/); assert.match(html,/data absent/); assert.match(html,/Copilot, Ollama/); assert.match(html,/Debug\/sonnet/); assert.match(html,/Leave<\/span>/); assert.doesNotMatch(html,/Leave 4h<\/span>/);
 });
