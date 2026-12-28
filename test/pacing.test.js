@@ -493,11 +493,11 @@ test('sezione dedicata autocompletamento Free separata dai modelli', () => {
   assert.ok(html.includes('Chat / modelli (snapshot quota separato)'));
   assert.ok(!html.includes('Consumo per tipologia di task'));
 });
-test('click status bar e command separati modelli/completions', () => {
+test('click status bar menu principale e command separati modelli/completions', () => {
   const ext = fs2.readFileSync(path2.join(__dirname, '..', 'src', 'extension.ts'), 'utf8');
   const pkg = JSON.parse(fs2.readFileSync(path2.join(__dirname, '..', 'package.json'), 'utf8'));
-  assert.ok(ext.includes("statusBar.command = 'copilotCredits.openModels'"));
-  assert.ok(ext.includes("completionsStatusBar.command = 'copilotCredits.openCompletions'"));
+  assert.ok(ext.includes("statusBar.command = 'copilotCredits.quickMenu'"));
+  assert.ok(ext.includes("completionsStatusBar.command = 'copilotCredits.selectCompletionsProvider'"));
   assert.ok(pkg.contributes.commands.some((c) => c.command === 'copilotCredits.openModels'));
   assert.ok(pkg.contributes.commands.some((c) => c.command === 'copilotCredits.openCompletions'));
 });
@@ -897,6 +897,45 @@ test('completions status obbligatorio percentuale usati totale rimasti trend', (
   const { formatCompletionsIndicator } = require('../out/completionsProvider');
   assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'copilot', planLabel: 'Free', percentUsed: 62, used: 1240, entitlement: 2000, remaining: 760, trendPercent: 88 }), '🟢 ⌨ Copilot Free · completions 62% · 1240/2000 usati · 760 rimasti · trend 88%');
   assert.equal(formatCompletionsIndicator({ circle: '🟢', provider: 'ollama-cloud', planLabel: 'Pro', percentUsed: 42, usedLabel: '$25.20/$60.00 usati', remainingLabel: '$34.80 rimasti', trendPercent: 70 }), '🟢 ⌨ Ollama cloud Pro · completions 42% · $25.20/$60.00 usati · $34.80 rimasti · trend 70%');
+});
+
+test('status compatto combinato: due cerchi indipendenti AI/completions colori diversi', () => {
+  const { formatCombinedStatusBar, STATUS_BAR_PRIORITIES } = require('../out/statusbar');
+  const { usageIndicator } = require('../out/pacing');
+  const circleFor = (actual, trend) => {
+    const ind = usageIndicator(actual, trend, 85, 95);
+    return ind.color === 'red' ? '🔴' : ind.color === 'orange' ? '🟠' : '🟢';
+  };
+  // Regola soglie per segmento: max(attuale, trend), 85/95.
+  // Il formatter conserva i due cerchi indipendenti calcolati dal chiamante.
+  assert.equal(circleFor(4, 12), '🟢');
+  assert.equal(circleFor(88, 94), '🟠');
+  assert.equal(circleFor(88, 97), '🔴');
+  assert.equal(formatCombinedStatusBar({
+    ai: { circle: '🟢', icon: '🤖', label: 'Free', percentUsed: 4, used: 8, entitlement: 200, trendPercent: 12 },
+    completions: { circle: '🟠', icon: '⌨', label: '', percentUsed: 88, used: 1760, entitlement: 2000, trendPercent: 97 },
+  }), '🟢 🤖 Free 4% 8/200 ↗12% · 🟠 ⌨ 88% 1760/2000 ↗97%');
+  assert.equal(formatCombinedStatusBar({
+    ai: { circle: '🟢', icon: '🤖', label: 'Pro', percentUsed: 62, used: 930, entitlement: 1500, trendPercent: 88 },
+    completions: { circle: '🟢', icon: '⌨', label: '', percentUsed: null, unlimited: true },
+  }), '🟢 🤖 Pro 62% 930/1500 ↗88% · 🟢 ⌨ ∞');
+  assert.equal(formatCombinedStatusBar({
+    ai: { circle: '🟢', icon: '🤖', label: 'Ollama Pro', percentUsed: 42, usedLabel: '$25.20/$60.00', trendPercent: 70 },
+    completions: { circle: '🟠', icon: '⌨', label: 'Copilot Free', percentUsed: 88, used: 1760, entitlement: 2000, trendPercent: 94 },
+  }), '🟢 🤖 Ollama Pro 42% $25.20/$60.00 ↗70% · 🟠 ⌨ Copilot Free 88% 1760/2000 ↗94%');
+  assert.equal(formatCombinedStatusBar({
+    ai: { circle: '🟢', icon: '🤖', label: 'Copilot Pro', percentUsed: 62, used: 930, entitlement: 1500, trendPercent: 88 },
+    completions: { circle: '🟢', icon: '⌨', label: 'Ollama locale', percentUsed: null, unlimited: true },
+  }), '🟢 🤖 Copilot Pro 62% 930/1500 ↗88% · 🟢 ⌨ Ollama locale ∞');
+  assert.deepEqual(STATUS_BAR_PRIORITIES, { main: 1000, completions: 999, ollama: 998, selector: 997 });
+  const fs = require('fs');
+  const ext = fs.readFileSync('src/extension.ts', 'utf8');
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.version, '0.2.8');
+  assert.equal(pkg.contributes.configuration.properties['copilotCredits.statusBarFormat'].default, 'compatto');
+  assert.match(ext, /function updateCompactStatusBar[\s\S]*currentProviderStatusBar\.hide\(\);[\s\S]*completionsStatusBar\.hide\(\);[\s\S]*ollamaStatusBar\.hide\(\);/);
+  assert.match(ext, /statusBar\.command = 'copilotCredits\.quickMenu'/);
+  assert.match(ext, /Dashboard dettaglio e storico[\s\S]*Seleziona provider chat corrente[\s\S]*Seleziona provider autocompletamento[\s\S]*Impostazioni guidate[\s\S]*Aggiorna quota \(refresh\)/);
 });
 
 test('timezone Europe/Rome: reset Copilot UTC convertito e ore lavorative rimanenti', () => {
