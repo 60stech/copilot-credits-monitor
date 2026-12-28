@@ -2,10 +2,20 @@
 **Status bar vuota / trattino:** nessuna sessione GitHub in VS Code o endpoint quota cambiato. Accedi a GitHub in VS Code, poi **Copilot Credits: aggiorna**.
 **Percentuale diversa dal sito GitHub:** l'entitlement account vince; controlla override e piano impostato, e la fonte limiti mostrata in dashboard.
 **Oggi % assente:** servono snapshot locali del giorno; si costruisce con i refresh.
-**Breakdown vuoto:** importa il CSV usage; l'endpoint quota dà solo il totale.
+**Breakdown modelli:** da 0.2.12 si calcola durante il lavoro: ogni delta crediti tra refresh viene attribuito in stima dichiarata a modello/task correnti noti (sconosciuto = Non classificato) e Modelli e task si aggiorna live. Ufficiale: sync automatico endpoint GitHub AI usage o CSV manuale.
 **Completions illimitato:** normale nei piani pagati, fuori meter.
 **Cerchio rosso ma % mese bassa:** il colore usa anche il trend fine mese; tooltip e dashboard dicono la metrica determinante. Verde fino a 85%, arancione sopra 85%, rosso sopra 95% sulla peggiore tra attuale e trend.
-**Rettangoli modello vuoti:** importa il CSV usage; senza breakdown il plugin non inventa modelli o task.
+**Rettangoli modello vuoti:** lavora e fai refresh quota: il delta viene attribuito in stima; senza delta/modello noto resta Non classificato, mai inventato.
+
+
+## Perché calendario oggi è ≥0,0 ma status dice 11,1 usati?
+Gli 11,1 sono usati nel mese prima del primo snapshot/baseline: il plugin non sa a quali giorni appartengono. Calendario mostra coerenza: usati mese 11,1, rilevati oggi, non attribuiti = usati − attribuito noto, decimali preservati, ricalcolo a ogni refresh. Default **Giorni lavorati senza dato**: gli 11,1 vengono ripartiti sui giorni lavorativi trascorsi senza dato, pesati per ore lavorabili (weekend/festivi/ferie esclusi, permessi proporzionali), celle `stimato · dato assente`, somma esatta 11,1. Selettore in calendario o impostazione `copilotCredits.unattributedAttributionMode`: **Data installazione** mette tutto stimato al primo snapshot/installazione; **Oggi** mette tutto a oggi. Pulsante **Attribuisci a oggi** chiede conferma, marca stimato/manuale persistente SQLite/globalState; **Annulla attribuzione** torna alla ripartizione. Dati reali API/CSV/snapshot sostituiscono le stime.
+
+## Il plugin può scaricare CSV/dati ufficiali in automatico?
+Sì, prova il sync ufficiale: `GET /users/{username}/settings/billing/ai_credit/usage?year&month` con header `X-GitHub-Api-Version: 2026-03-10`, username da `/user`, prima con sessione GitHub VS Code. Se permesso insufficiente (403), comando **Copilot Credits: imposta PAT GitHub (Plan read, SecretStorage)**: crea fine-grained PAT con permesso account **Plan (read)** soltanto e incollalo nel box VS Code; salvato solo in SecretStorage, mai settings/log/SQLite/chat. Sync periodico default ogni 6 ore (`officialSyncEnabled`/`officialSyncHours`) o manuale **Copilot Credits: sincronizza dati ufficiali GitHub AI usage**. Dati ufficiali per giorno/mese sostituiscono stime/CSV delle date coperte senza doppio conteggio. Limite: endpoint utente solo per Copilot pagato personalmente; Free, licenza org/enterprise, vuoto o 403 vengono dichiarati e resta fallback stima delta + CSV manuale.
+
+## Come scarico il CSV ufficiale GitHub?
+GitHub **Settings > Billing > AI usage > Get usage report**, scegli periodo **max 31 giorni**, **Email me the report**: arriva email con link download valido **24h**. Scarica il CSV e in Modelli e task premi **Importa CSV** (o comando **Copilot Credits: importa CSV usage**). L'import sostituisce le stime delta delle date coperte, senza duplicare il totale. Se la pagina **AI usage** è assente per Free/piano non personale, non è un errore del plugin: usa la stima delta automatica durante il lavoro.
 
 ## Il guardrail blocca davvero Copilot?
 No. È un soft-lock volontario: avviso, stato bloccato e sblocco esplicito. Un'estensione VS Code non può vietare richieste Copilot né cambiare modello automaticamente.
