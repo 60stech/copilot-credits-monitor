@@ -495,6 +495,31 @@
         "description": "Rileva modello/provider della richiesta corrente e mostra budget/router 60s Tech.",
         "isSticky": true
       }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "copilotCredits",
+          "title": "60s Tech Credits",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "copilotCredits": [
+        {
+          "id": "copilotCredits.actions",
+          "name": "Azioni",
+          "icon": "media/activity.svg",
+          "contextualTitle": "60s Tech Credits"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "copilotCredits.actions",
+        "contents": "**60s Tech Credits**\nDashboard, impostazioni e calendario Copilot/Ollama.\n[Apri Dashboard](command:copilotCredits.openDashboard)\n[Impostazioni](command:copilotCredits.openSettings)\n[Calendario](command:copilotCredits.openCalendar)"
+      }
     ]
   },
   "description": "Monitor GitHub Copilot AI Credits and Ollama Cloud/local usage: pacing by work hours, trend, task/model breakdown, guardrail and Router 60s Tech.",
@@ -517,7 +542,7 @@
     "package": "vsce package",
     "test": "npm run compile && node --test test/pacing.test.js"
   },
-  "version": "0.2.9",
+  "version": "0.2.10",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
@@ -525,5 +550,6 @@
     "type": "git",
     "url": "https://github.com/60stech/copilot-credits-monitor.git"
   },
-  "homepage": "https://github.com/60stech/copilot-credits-monitor"
+  "homepage": "https://github.com/60stech/copilot-credits-monitor",
+  "icon": "media/icon.png"
 }
