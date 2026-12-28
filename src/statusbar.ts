@@ -18,6 +18,39 @@ export const STATUS_BAR_PRIORITIES = {
   selector: 997,
 } as const;
 
+/** Identita' stabili: VS Code puo' ricordare visibilita'/posizione per id. */
+export const STATUS_BAR_IDS = {
+  main: 'copilotCredits.status.main',
+  completions: 'copilotCredits.status.completions',
+  ollama: 'copilotCredits.status.ollama',
+  selector: 'copilotCredits.status.selector',
+} as const;
+
+export const STATUS_BAR_NAMES = {
+  main: 'Copilot Credits',
+  completions: 'Copilot Credits completions',
+  ollama: 'Copilot Credits Ollama',
+  selector: 'Copilot Credits provider chat',
+} as const;
+
+export const STATUS_BAR_PLACEHOLDER = '🟢 🤖 Copilot Credits';
+export const STATUS_BAR_FALLBACK = '⚪ 🤖 Copilot Credits n/d';
+
+/**
+ * Messaggio errore per tooltip senza credenziali o payload grezzi.
+ * Mantiene solo tipo/messaggio breve e redige pattern token/chiavi comuni.
+ */
+export function safeStatusBarError(error: unknown): string {
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? 'errore sconosciuto');
+  return raw
+    .replace(/Bearer\s+[^\s,;]+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:gho|ghp|github_pat|sk|api[_-]?key|token|secret|password)[A-Za-z0-9_\-]*\s*[:=]\s*[^\s,;]+/gi, '[redacted]')
+    .replace(/\b[A-Za-z0-9_\-]{32,}\b/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180) || 'errore sconosciuto';
+}
+
 export interface StatusBarInput {
   circle: string;
   planLabel: string;
@@ -77,15 +110,47 @@ export interface CompactStatusSegment {
   unavailableLabel?: string;
 }
 
-export function formatCompactStatusSegment(segment: CompactStatusSegment): string {
-  const label = segment.label?.trim() ? ` ${segment.label.trim()}` : '';
-  const head = `${segment.circle} ${segment.icon}${label}`;
-  if (segment.unlimited) return `${head} ∞`;
+export const COMPACT_STATUS_MAX_CHARS = 48;
+
+export function visibleStatusLength(text: string): number {
+  return Array.from(text).length;
+}
+
+function compactLabel(label: string | undefined, aggressive = false): string {
+  const raw = (label ?? '').trim().replace(/\s+/g, ' ');
+  if (!raw) return '';
+  const map: Record<string, string> = {
+    'Copilot Free': 'Free', 'Copilot Pro': 'Pro', 'Copilot Pro+': 'Pro+',
+    'Copilot Max': 'Max', 'Copilot Business': aggressive ? 'Biz' : 'Business',
+    'Copilot Enterprise': aggressive ? 'Ent' : 'Enterprise',
+    'Copilot Pro legacy': aggressive ? 'ProL' : 'Pro legacy',
+    'Copilot Pro+ legacy': aggressive ? 'Pro+L' : 'Pro+ legacy',
+    'Ollama locale': 'Ollama', 'Ollama local': 'Ollama',
+    'Ollama Pro': aggressive ? 'Ollama' : 'OllamaPro',
+    'Ollama Max': aggressive ? 'Ollama' : 'OllamaMax',
+    'Ollama Pay as you go': aggressive ? 'Ollama' : 'OllamaPAYG',
+    'stesso budget': aggressive ? '' : 'stesso',
+  };
+  return map[raw] ?? raw.replace(/^Copilot\s+/, '').replace(/\s+/g, '');
+}
+
+function compactUsedLabel(label: string | undefined, aggressive = false): string {
+  if (!label) return '';
+  const clean = label.trim().replace(/\s+/g, '');
+  if (!aggressive) return clean;
+  // $25.20/$60.00 -> 25/60 solo se serve rispettare il budget caratteri.
+  return clean.replace(/\$/g, '').replace(/(\d+)\.\d+/g, '$1');
+}
+
+function formatCompactSegment(segment: CompactStatusSegment, opts: { aggressive?: boolean; includeExhaustion?: boolean } = {}): string {
+  const label = compactLabel(segment.label, opts.aggressive);
+  const head = `${segment.circle}${segment.icon}${label}`;
+  if (segment.unlimited) return `${head}∞`;
   if (segment.percentUsed === null || !Number.isFinite(segment.percentUsed)) {
-    return `${head} ${segment.unavailableLabel ?? 'n/d'}`;
+    return `${head}${label ? ' ' : ''}${segment.unavailableLabel ?? 'n/d'}`;
   }
   const usage = segment.usedLabel
-    ? ` ${segment.usedLabel}`
+    ? ` ${compactUsedLabel(segment.usedLabel, opts.aggressive)}`
     : segment.used !== null && segment.used !== undefined
       && segment.entitlement !== null && segment.entitlement !== undefined
       && Number.isFinite(segment.used) && Number.isFinite(segment.entitlement)
@@ -94,24 +159,44 @@ export function formatCompactStatusSegment(segment: CompactStatusSegment): strin
       : '';
   const trend = segment.trendPercent === null || segment.trendPercent === undefined || !Number.isFinite(segment.trendPercent)
     ? ''
-    : ` ↗${segment.trendPercent.toFixed(0)}%`;
-  const exhaustion = segment.exhaustionShort && /^\d{2}\/\d{2}$/.test(segment.exhaustionShort)
-    ? ` 📈${segment.exhaustionShort}`
-    : segment.exhaustionShort ? ` ${segment.exhaustionShort}` : '';
-  return `${head} ${segment.percentUsed.toFixed(0)}%${usage}${trend}${exhaustion}`;
+    : `↗${segment.trendPercent.toFixed(0)}`;
+  const exhaustion = opts.includeExhaustion === false || !segment.exhaustionShort
+    ? ''
+    : /^\d{2}\/\d{2}$/.test(segment.exhaustionShort)
+      ? `📈${segment.exhaustionShort}`
+      : segment.exhaustionShort;
+  return `${head}${label ? ' ' : ''}${segment.percentUsed.toFixed(0)}%${usage}${trend}${exhaustion}`;
+}
+
+export function formatCompactStatusSegment(segment: CompactStatusSegment): string {
+  return formatCompactSegment(segment);
 }
 
 /**
- * Un solo StatusBarItem per AI + completions. Rimasti, oggi, provider/modello
- * completi e fonti restano nel tooltip: il testo visibile contiene solo
- * percentuale, usati/totale e trend di entrambi i segmenti.
+ * Un solo StatusBarItem per AI + completions, budget massimo 48 caratteri
+ * visibili per ridurre overflow VS Code dopo il refresh. Due cerchi, %,
+ * usati/totale e trend restano; dettagli/provider completi nel tooltip.
+ * Se necessario si sacrificano prima data 📈, decimali $ e label lunghe.
  */
 export function formatCombinedStatusBar(input: {
   ai: CompactStatusSegment;
   completions: CompactStatusSegment;
   locked?: boolean;
 }): string {
-  return `${formatCompactStatusSegment(input.ai)} · ${formatCompactStatusSegment(input.completions)}${input.locked ? ' 🔒' : ''}`;
+  const variants = [
+    { aggressive: false, includeExhaustion: true, separator: ' · ', lock: input.locked ? '🔒' : '' },
+    { aggressive: false, includeExhaustion: false, separator: ' · ', lock: input.locked ? '🔒' : '' },
+    { aggressive: true, includeExhaustion: false, separator: ' · ', lock: input.locked ? '🔒' : '' },
+    { aggressive: true, includeExhaustion: false, separator: '·', lock: input.locked ? '🔒' : '' },
+    { aggressive: true, includeExhaustion: false, separator: '·', lock: '' },
+  ];
+  for (const v of variants) {
+    const text = `${formatCompactSegment(input.ai, v)}${v.separator}${formatCompactSegment(input.completions, v)}${v.lock}`;
+    if (visibleStatusLength(text) <= COMPACT_STATUS_MAX_CHARS) return text;
+  }
+  // Ultimo fallback deterministico: niente label, ma cerchi/%/usati/trend restano.
+  const bare = (segment: CompactStatusSegment) => formatCompactSegment({ ...segment, label: '' }, { aggressive: true, includeExhaustion: false });
+  return `${bare(input.ai)}·${bare(input.completions)}`;
 }
 
 export function formatStatusBar(input: StatusBarInput): string {
@@ -193,4 +278,22 @@ export function formatOllamaStatusBar(input: OllamaStatusInput): string {
   const trend = input.trendPercent === null || input.trendPercent === undefined ? '' : ` · trend ${input.trendPercent.toFixed(0)}%`;
   const remaining = input.remainingUsd === null || input.remainingUsd === undefined ? '' : ` · $${input.remainingUsd.toFixed(2)} ${t(input.language ?? 'it', 'remaining')}`;
   return `${prefix}${input.circle} 🦙 Ollama ${input.planLabel} ${input.monthPercent.toFixed(0)}%${usageUsd}${today}${trend}${usageUsd ? '' : remaining}${exh}${lock}`;
+}
+
+
+/** Logo 60s Tech statico per hover: SVG data URI, nessuno script/risorsa esterna. */
+export const BRAND_LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42" viewBox="0 0 42 42"><rect width="42" height="42" rx="9" fill="#0647b8"/><circle cx="21" cy="21" r="15" fill="none" stroke="#19d7ff" stroke-width="3"/><text x="21" y="26" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" font-weight="700" fill="#19d7ff">60</text></svg>';
+export const BRAND_LOGO_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(BRAND_LOGO_SVG, 'utf8').toString('base64')}`;
+
+function escapeTooltipHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Hover brand: logo + titolo testuale sempre presente come fallback.
+ * Dettagli escapati perche' il MarkdownString abilita HTML solo per l'img statico.
+ */
+export function brandTooltipMarkdown(details: string): string {
+  const safe = escapeTooltipHtml(details.trim()).replace(/\n/g, '<br>');
+  return `<img src="${BRAND_LOGO_DATA_URI}" width="42" height="42" alt="60s Tech"> **60s Tech Credits**<br><br>${safe}`;
 }

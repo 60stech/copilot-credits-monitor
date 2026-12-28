@@ -16,7 +16,7 @@ import { buildCalibration } from './calibration';
 import { buildRouterPlan, buildDefaultRouterPlan, previewRouterDiff, applyRouterPlan, rollbackRouterPlan, RouterPresetName } from './router';
 import { ContextPresetName } from './contextOptimization';
 import * as fs from 'fs';
-import { formatStatusBar, formatFreeIndicators, formatOllamaStatusBar, formatCombinedStatusBar, CompactStatusSegment, STATUS_BAR_PRIORITIES, StatusBarFormat } from './statusbar';
+import { formatStatusBar, formatFreeIndicators, formatOllamaStatusBar, formatCombinedStatusBar, CompactStatusSegment, STATUS_BAR_PRIORITIES, STATUS_BAR_IDS, STATUS_BAR_NAMES, STATUS_BAR_PLACEHOLDER, STATUS_BAR_FALLBACK, safeStatusBarError, brandTooltipMarkdown, StatusBarFormat } from './statusbar';
 import { fetchOllamaCloud, fetchOllamaLocalModels, ollamaBreakdown, ollamaPlanLabel, OllamaResult, ProviderMode } from './ollama';
 import { CurrentChatModel, ChatProvider, mapModelToProvider, inferCurrentProvider, formatCurrentProvider, providerLabel, sourceLabel } from './currentProvider';
 import { chatTabIdentity, resolveSessionProvider, associateSessionProvider, SessionProviderMap, providerForMode } from './sessionProvider';
@@ -741,7 +741,7 @@ function updateCompactStatusBar(context: vscode.ExtensionContext): void {
   const worst = worstStatusColor(ai.color, completions.color);
   statusBar.color = worst === 'red' ? '#e5534b' : worst === 'orange' ? '#f0883e' : worst === 'green' ? '#3fb950' : undefined;
   statusBar.command = 'copilotCredits.quickMenu';
-  statusBar.tooltip = `${ai.tooltip}\n${completions.tooltip}\nChat corrente: ${providerLabel(current.provider)}${current.model ? ` · ${current.model}` : ''} (${note}; ${sourceLabel(current.source)}). Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`;
+  setMainStatusTooltip(`${ai.tooltip}\n${completions.tooltip}\nChat corrente: ${providerLabel(current.provider)}${current.model ? ` · ${current.model}` : ''} (${note}); ${sourceLabel(current.source)}). Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`);
   statusBar.show();
 
   if (kind === 'ollama-cloud') maybeAlertOllama(context, ollamaPacing(context, effectiveCloudPlan(context)));
@@ -882,7 +882,38 @@ function updateOllamaStatusBar(context: vscode.ExtensionContext): void {
   maybeAlertOllama(context, op);
 }
 
+function setMainStatusTooltip(details: string): void {
+  const md = new vscode.MarkdownString(brandTooltipMarkdown(details));
+  md.supportHtml = true;
+  md.isTrusted = false;
+  statusBar.tooltip = md;
+}
+
+function showStatusBarFallback(error: unknown): void {
+  // Fail-safe: un errore di calcolo/provider non deve far sparire l'item.
+  // Nascondi solo i secondari potenzialmente stale; il main resta visibile.
+  try { completionsStatusBar?.hide(); } catch { /* item non ancora creato */ }
+  try { ollamaStatusBar?.hide(); } catch { /* item non ancora creato */ }
+  try { currentProviderStatusBar?.hide(); } catch { /* item non ancora creato */ }
+  if (!statusBar) return;
+  statusBar.text = STATUS_BAR_FALLBACK;
+  statusBar.color = undefined;
+  statusBar.command = 'copilotCredits.quickMenu';
+  setMainStatusTooltip(`Copilot Credits: aggiornamento status bar non riuscito (${safeStatusBarError(error)}). Click: menu Dashboard/impostazioni/refresh. Se non vedi l'item, click destro sulla status bar e riabilita "Copilot Credits"); poi Developer: Reload Window.`);
+  statusBar.show();
+}
+
 function updateStatusBar(context: vscode.ExtensionContext): void {
+  try {
+    updateStatusBarUnsafe(context);
+    // Invariante finale in entrambi i formati: il main non resta mai nascosto.
+    statusBar.show();
+  } catch (error) {
+    showStatusBarFallback(error);
+  }
+}
+
+function updateStatusBarUnsafe(context: vscode.ExtensionContext): void {
   if (statusBarFormat() === 'compatto') {
     updateCompactStatusBar(context);
     return;
@@ -916,7 +947,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
       statusBar.text = `⚪ 🤖 Ollama ${ollamaPlanLabel(plan)} n/d`;
     }
     statusBar.color = ai.color === 'red' ? '#e5534b' : ai.color === 'orange' ? '#f0883e' : ai.color === 'green' ? '#3fb950' : undefined;
-    statusBar.tooltip = `${ai.tooltip}\nClick: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`;
+    setMainStatusTooltip(`${ai.tooltip}\nClick: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`);
     statusBar.show();
     maybeAlertOllama(context, op);
     return;
@@ -925,7 +956,7 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
   const cur = currentPacing(context);
   if (!cur) {
     statusBar.text = '$(copilot) crediti: —';
-    statusBar.tooltip = `${lastError ?? 'Quota Copilot non ancora letta.'} Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`;
+    setMainStatusTooltip(`${lastError ?? 'Quota Copilot non ancora letta.'} Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`);
     statusBar.show();
     return;
   }
@@ -977,9 +1008,9 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
       completionsExhaustionShort: showExh && compPacing ? formatExhaustionShort(compPacing) : null,
     });
     statusBar.text = free.model;
-    statusBar.tooltip = chatPacing
-      ? `Modelli/chat Copilot Free: ${chatPacing.monthPercent.toFixed(1)}% mese, ${chatPacing.used.toFixed(0)}/${chatSnap?.entitlement.toFixed(0)} usati, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}.`
-      : 'Modelli/chat Copilot Free: quota modelli non dichiarata o snapshot chat assente, percentuale n/d, nessuna percentuale inventata.';
+    setMainStatusTooltip(chatPacing
+      ? `Modelli/chat Copilot Free: ${chatPacing.monthPercent.toFixed(1)}% mese, ${chatPacing.used.toFixed(0)}/${chatSnap?.entitlement.toFixed(0)} usati, trend ${chatPacing.projectedPercent.toFixed(1)}%, cerchio dalla metrica peggiore soglie 85/95.${formatExhaustion(chatPacing, 'crediti modelli') ? ' ' + formatExhaustion(chatPacing, 'crediti modelli') + '.' : ''} Piano Free, fonte limiti: ${cur.sourceLabel}. Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`
+      : 'Modelli/chat Copilot Free: quota modelli non dichiarata o snapshot chat assente, percentuale n/d, nessuna percentuale inventata. Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.');
     if (completionsProvider(context) === 'copilot') {
       completionsStatusBar.text = free.completions;
       completionsStatusBar.tooltip = compPacing && compSnap
@@ -989,10 +1020,9 @@ function updateStatusBar(context: vscode.ExtensionContext): void {
       completionsStatusBar.show();
     }
   }
-  if (isFree) statusBar.tooltip += ' Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.';
   const comp = lastQuota?.completions;
   const compText = !comp ? 'completions: snapshot assente' : comp.unlimited || comp.entitlement <= 0 ? 'completions: illimitato' : `completions: ${(comp.entitlement - comp.remaining).toFixed(0)}/${comp.entitlement.toFixed(0)}`;
-  if (!isFree) statusBar.tooltip = `Piano Copilot ${cur.displayLabel} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio AI ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}. ${formatResetRemaining(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`;
+  if (!isFree) setMainStatusTooltip(`Piano Copilot ${cur.displayLabel} (fonte limiti: ${cur.sourceLabel}). ${guardrail.message} Cerchio AI ${colorName}: determinato da ${determiningMetric}, la metrica peggiore tra attuale ${pacing.monthPercent.toFixed(1)}% e trend ${pacing.projectedPercent.toFixed(1)}%. Soglie: arancione sopra ${indicator.orangeAbove}%, rosso sopra ${indicator.redAbove}%. ${compText} · Usati ${pacing.used.toFixed(0)}/${cur.entitlement.toFixed(0)} crediti · budget giorno ricalcolato ${pacing.dailyBudgetRecalculated.toFixed(1)}. ${formatPeriod(pacing)}. ${formatResetRemaining(pacing)}.${formatExhaustion(pacing) ? ' ' + formatExhaustion(pacing) + '.' : ''}${lastQuota?.stale ? ' Dati non freschi.' : ''} Click: menu Dashboard, provider chat, provider completions, impostazioni, refresh.`);
   statusBar.show();
   maybeAlertCopilot(context, cur);
 }
@@ -1581,16 +1611,45 @@ async function selectCompletionsProviderCommand(context: vscode.ExtensionContext
 }
 
 
+
+class BrandActionsProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
+  getTreeItem(item: vscode.TreeItem): vscode.TreeItem { return item; }
+  getChildren(): vscode.TreeItem[] {
+    const action = (label: string, command: string, icon: string, tooltip: string): vscode.TreeItem => {
+      const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+      item.command = { command, title: label };
+      item.iconPath = new vscode.ThemeIcon(icon);
+      item.tooltip = tooltip;
+      return item;
+    };
+    return [
+      action('Dashboard', 'copilotCredits.openDashboard', 'dashboard', '60s Tech Credits: apri dashboard'),
+      action('Impostazioni', 'copilotCredits.openSettings', 'settings-gear', '60s Tech Credits: impostazioni guidate'),
+      action('Calendario', 'copilotCredits.openCalendar', 'calendar', '60s Tech Credits: calendario festività/ferie/permessi'),
+      action('Aggiorna quota', 'copilotCredits.refresh', 'refresh', '60s Tech Credits: aggiorna quota'),
+    ];
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
-  statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.main);
+  // Placeholder immediato, prima di DB/cache/refresh/calcoli: se qualcosa
+  // fallisce dopo, l'utente vede comunque che l'estensione si e' attivata.
+  statusBar = vscode.window.createStatusBarItem(STATUS_BAR_IDS.main, vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.main);
+  statusBar.name = STATUS_BAR_NAMES.main;
+  statusBar.text = STATUS_BAR_PLACEHOLDER;
+  setMainStatusTooltip('Copilot Credits: avvio in corso. Click: menu Dashboard, provider, impostazioni, refresh.');
   statusBar.command = 'copilotCredits.quickMenu';
-  completionsStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.completions);
+  statusBar.show();
+  completionsStatusBar = vscode.window.createStatusBarItem(STATUS_BAR_IDS.completions, vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.completions);
+  completionsStatusBar.name = STATUS_BAR_NAMES.completions;
   completionsStatusBar.command = 'copilotCredits.selectCompletionsProvider';
-  ollamaStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.ollama);
+  ollamaStatusBar = vscode.window.createStatusBarItem(STATUS_BAR_IDS.ollama, vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.ollama);
+  ollamaStatusBar.name = STATUS_BAR_NAMES.ollama;
   ollamaStatusBar.command = 'copilotCredits.openOllama';
-  currentProviderStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.selector);
+  currentProviderStatusBar = vscode.window.createStatusBarItem(STATUS_BAR_IDS.selector, vscode.StatusBarAlignment.Right, STATUS_BAR_PRIORITIES.selector);
+  currentProviderStatusBar.name = STATUS_BAR_NAMES.selector;
   currentProviderStatusBar.command = 'copilotCredits.selectCurrentChatProvider';
-  context.subscriptions.push(statusBar, completionsStatusBar, ollamaStatusBar, currentProviderStatusBar);
+  context.subscriptions.push(statusBar, completionsStatusBar, ollamaStatusBar, currentProviderStatusBar, vscode.window.registerTreeDataProvider('copilotCredits.actions', new BrandActionsProvider()));
   void rememberCloudPlan(context, configuredOllamaPlan());
   context.subscriptions.push(
     vscode.commands.registerCommand('copilotCredits.refresh', () => refresh(context, true)),
