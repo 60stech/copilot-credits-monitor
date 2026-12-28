@@ -5,6 +5,19 @@ import { UiLanguage, t } from './i18n';
 
 export type StatusBarFormat = 'esteso' | 'compatto';
 
+/**
+ * Priorita' adiacenti e alte: in VS Code valori maggiori stanno piu' a
+ * sinistra nello stesso gruppo. L'item principale AI/combinato viene prima
+ * di completions, Ollama separato e selettore, cosi' in overflow non deve
+ * sparire prima dell'autocompletamento.
+ */
+export const STATUS_BAR_PRIORITIES = {
+  main: 1000,
+  completions: 999,
+  ollama: 998,
+  selector: 997,
+} as const;
+
 export interface StatusBarInput {
   circle: string;
   planLabel: string;
@@ -46,6 +59,59 @@ function exhaustionLabel(short: string | null | undefined): string {
   // Icona trend solo quando compare una data gg/mm (trend >100 e prima reset);
   // «esauriti» senza data resta senza icona.
   return /^\d{2}\/\d{2}$/.test(short) ? ` · 📈 ${short}` : ` · ${short}`;
+}
+
+export interface CompactStatusSegment {
+  circle: string;
+  icon: string;
+  /** Provider/piano essenziale; vuoto quando gia' dichiarato dal segmento AI. */
+  label?: string;
+  percentUsed: number | null;
+  used?: number | null;
+  entitlement?: number | null;
+  /** Alternativa gia' formattata senza parola usati, es. `$25.20/$60.00`. */
+  usedLabel?: string;
+  trendPercent?: number | null;
+  exhaustionShort?: string | null;
+  unlimited?: boolean;
+  unavailableLabel?: string;
+}
+
+export function formatCompactStatusSegment(segment: CompactStatusSegment): string {
+  const label = segment.label?.trim() ? ` ${segment.label.trim()}` : '';
+  const head = `${segment.circle} ${segment.icon}${label}`;
+  if (segment.unlimited) return `${head} ∞`;
+  if (segment.percentUsed === null || !Number.isFinite(segment.percentUsed)) {
+    return `${head} ${segment.unavailableLabel ?? 'n/d'}`;
+  }
+  const usage = segment.usedLabel
+    ? ` ${segment.usedLabel}`
+    : segment.used !== null && segment.used !== undefined
+      && segment.entitlement !== null && segment.entitlement !== undefined
+      && Number.isFinite(segment.used) && Number.isFinite(segment.entitlement)
+      && segment.used >= 0 && segment.entitlement > 0
+      ? ` ${formatUsageAmount(segment.used)}/${formatUsageAmount(segment.entitlement)}`
+      : '';
+  const trend = segment.trendPercent === null || segment.trendPercent === undefined || !Number.isFinite(segment.trendPercent)
+    ? ''
+    : ` ↗${segment.trendPercent.toFixed(0)}%`;
+  const exhaustion = segment.exhaustionShort && /^\d{2}\/\d{2}$/.test(segment.exhaustionShort)
+    ? ` 📈${segment.exhaustionShort}`
+    : segment.exhaustionShort ? ` ${segment.exhaustionShort}` : '';
+  return `${head} ${segment.percentUsed.toFixed(0)}%${usage}${trend}${exhaustion}`;
+}
+
+/**
+ * Un solo StatusBarItem per AI + completions. Rimasti, oggi, provider/modello
+ * completi e fonti restano nel tooltip: il testo visibile contiene solo
+ * percentuale, usati/totale e trend di entrambi i segmenti.
+ */
+export function formatCombinedStatusBar(input: {
+  ai: CompactStatusSegment;
+  completions: CompactStatusSegment;
+  locked?: boolean;
+}): string {
+  return `${formatCompactStatusSegment(input.ai)} · ${formatCompactStatusSegment(input.completions)}${input.locked ? ' 🔒' : ''}`;
 }
 
 export function formatStatusBar(input: StatusBarInput): string {
