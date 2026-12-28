@@ -155,7 +155,7 @@ export class CreditsDb {
   upsertDaily(date: string, quotaType: string, usedDelta: number, completionsDelta = 0, provider = 'copilot'): void {
     this.db.run(
       `INSERT INTO daily_usage(date,quota_type,used_delta,completions_delta,provider) VALUES(?,?,?,?,?)
-       ON CONFLICT(date,quota_type) DO UPDATE SET used_delta=excluded.used_delta, completions_delta=excluded.completions_delta`,
+       ON CONFLICT(date,quota_type) DO UPDATE SET used_delta=MAX(daily_usage.used_delta, excluded.used_delta), completions_delta=MAX(daily_usage.completions_delta, excluded.completions_delta)`,
       [date, quotaType, usedDelta, completionsDelta, provider]
     );
     this.save();
@@ -258,6 +258,8 @@ export class CreditsDb {
       .map((r) => ({ day: r.date, credits: r.used_delta }));
   }
 
+  dailyUsageDetailed(provider='copilot'):{day:string;credits:number;completions:number|null;budget:number|null}[]{return this.query<any>("SELECT date,used_delta,completions_delta,NULL AS budget_day FROM daily_usage WHERE provider=? ORDER BY date",[provider]).map(r=>({day:r.date,credits:r.used_delta,completions:r.completions_delta,budget:r.budget_day}))}
+  dailyBreakdown(provider='copilot'):{day:string;model:string;task:string;credits:number;source:string}[]{return this.query<any>("SELECT date,model,task,credits,source FROM breakdown WHERE provider=? ORDER BY date,credits DESC",[provider]).map(r=>({day:r.date,model:r.model,task:r.task,credits:r.credits,source:r.source}))}
   monthlyUsage(provider = 'copilot'): { month: string; credits: number; days: number }[] {
     const monthly = this.query<{ month: string; used_total: number; workdays: number | null }>(
       "SELECT month, used_total, workdays FROM monthly_usage WHERE provider=? ORDER BY month", [provider])

@@ -14,6 +14,8 @@ export interface CurrentChatModel {
   family?: string;
   source: CurrentProviderSource;
   updatedAt: string;
+  /** Chiave hash della tab/chat osservata; null/assente = globale legacy non affidabile. */
+  sessionKey?: string | null;
 }
 
 export function mapModelToProvider(input: {
@@ -75,17 +77,23 @@ export function inferCurrentProvider(opts: {
   now?: Date;
 }): CurrentChatModel {
   const now = (opts.now ?? new Date()).toISOString();
-  if (opts.participant && opts.participant.provider !== 'unknown') return opts.participant;
+  // La modalita' Copilot e' una scelta esplicita: nessuna memoria Ollama
+  // (participant/manuale/ultimo modello) puo' sostituirla in status bar.
+  if (opts.providerMode === 'copilot') {
+    return { provider: 'copilot', model: opts.routerEconomyModel || 'Copilot', source: 'inferred-settings', updatedAt: now };
+  }
+  // Manuale esplicito vince su participant: quest'ultimo puo' appartenere
+  // a una chat precedente e non prova il modello della chat corrente.
   if (opts.manual && opts.manual.provider !== 'unknown') return opts.manual;
-  if (opts.lastModel) {
+  if (opts.participant && opts.participant.provider !== 'unknown') return opts.participant;
+  // L'ultimo modello Ollama usato e' solo storico: in Entrambi/sconosciuto
+  // non deve trasformare una chat Copilot/ignota in Ollama Pro.
+  if (opts.providerMode === 'ollama' && opts.lastModel) {
     const provider = mapModelToProvider({ id: opts.lastModel, name: opts.lastModel, localModels: opts.localModels });
     if (provider !== 'unknown') return { provider, model: opts.lastModel, source: 'inferred-last-model', updatedAt: now };
   }
   if (opts.providerMode === 'ollama') {
     return { provider: 'ollama-cloud', model: opts.routerEconomyModel || 'Ollama cloud', source: 'inferred-settings', updatedAt: now };
-  }
-  if (opts.providerMode === 'copilot') {
-    return { provider: 'copilot', model: opts.routerEconomyModel || 'Copilot', source: 'inferred-settings', updatedAt: now };
   }
   return { provider: 'unknown', model: '', source: 'unknown', updatedAt: now };
 }

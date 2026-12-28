@@ -168,7 +168,7 @@ function esc(s: string): string {
 }
 
 export type CalendarView='planning'|'credits'|'both';
-export interface DayCreditUsage{date:string;credits:number|null;completions?:number|null;budget?:number|null;completionsBudget?:number|null;source?:string;estimated?:boolean;providerDetails?:string;taskDetails?:string}
+export interface DayCreditUsage{date:string;credits:number|null;completions?:number|null;budget?:number|null;completionsBudget?:number|null;source?:string;estimated?:boolean;providerDetails?:string;taskDetails?:string;unattributedCredits?:number;lowerBound?:boolean}
 export function usagePercent(credits:number|null|undefined,budget:number|null|undefined):number|null{return credits==null||!budget||budget<=0?null:credits/budget*100}
 export function usageColor(percent:number|null,orangeAbove=85,redAbove=95):string{return percent===null?'#6e7681':percent>redAbove?'#f85149':percent>orangeAbove?'#d29922':'#3fb950'}
 export interface CalendarSummary {
@@ -200,12 +200,12 @@ export function renderCalendarHtml(opts: {
     const iso = date.getDay() === 0 ? 7 : date.getDay();
     const type: DayType = marks[k] ?? (workdays.includes(iso) ? 'lavorativo' : 'non-lavorativo');
     const lang0=opts.language??'it'; const view0=opts.view??'planning'; const u=opts.usage?.[k]; const pct=usagePercent(u?.credits,u?.budget); const cpct=usagePercent(u?.completions,u?.completionsBudget);
-    const creditText=!u||u.credits===null?`— ${t(lang0,'absent')}`:`${u.credits.toFixed(1).replace('.',lang0==='it'?',':'.')} ${t(lang0,'credits')}${pct===null?'':` · ${pct.toFixed(0)}%`}`;
+    const unattributed=u?.unattributedCredits??0; const creditText=!u||u.credits===null?`— ${t(lang0,'absent')}`:`${u.lowerBound?'≥':''}${u.credits.toFixed(1).replace('.',lang0==='it'?',':'.')} ${t(lang0,'credits')}${pct===null?'':` · ${pct.toFixed(0)}%`}${unattributed>0?`<br>+${unattributed.toFixed(1).replace('.',lang0==='it'?',':'.')} ${lang0==='en'?'unattributed before first snapshot':'non attribuiti prima del primo snapshot'}`:''}`;
     const compText=u?.completions==null?'':`<br>⌨ ${u.completions.toFixed(0)} ${t(lang0,'completions')}${cpct===null?'':` · ${cpct.toFixed(0)}%`}`;
-    const detail=u?` ${t(lang0,'creditsConsumed')}: ${u.credits===null?t(lang0,'absent'):u.credits.toFixed(1)}${pct===null?'':`, ${t(lang0,'dailyBudgetUse')} ${pct.toFixed(1)}%`}${u.completions==null?'':`, ${t(lang0,'completions')} ${u.completions}`}${u.source?`, ${t(lang0,'source')} ${u.source}`:''}${u.estimated?` (${t(lang0,'estimated')})`:''}${u.providerDetails?`. ${t(lang0,'provider')}: ${u.providerDetails}`:''}${u.taskDetails?`. ${t(lang0,'task')}: ${u.taskDetails}`:''}.`:` ${t(lang0,'creditsConsumed')}: ${t(lang0,'absent')}.`;
+    const detail=u?` ${t(lang0,'creditsConsumed')}: ${u.credits===null?t(lang0,'absent'):`${u.lowerBound?'≥':''}${u.credits.toFixed(1)} rilevati`}${unattributed>0?`, ${unattributed.toFixed(1)} non attribuiti prima del primo snapshot`:''}${pct===null?'':`, ${t(lang0,'dailyBudgetUse')} ${pct.toFixed(1)}%`}${u.completions==null?'':`, ${t(lang0,'completions')} ${u.completions}`}${u.source?`, ${t(lang0,'source')} ${u.source}`:''}${u.estimated?` (${t(lang0,'estimated')})`:''}${u.providerDetails?`. ${t(lang0,'provider')}: ${u.providerDetails}`:''}${u.taskDetails?`. ${t(lang0,'task')}: ${u.taskDetails}`:''}.`:` ${t(lang0,'creditsConsumed')}: ${t(lang0,'absent')}.`;
     const label = `${d} ${MONTHS_IT[month0]} ${year}: ${dayTypeLabel(type, permessoHours[k], workdayHours)}, ${dayScheduleLabel(daySchedules[k])}${holidays[k] ? ` (${holidays[k]})` : ''}.${detail} ${view0==='credits'?'':lang0==='en'?'Activate to apply selected type.':'Attiva per applicare il tipo selezionato.'}`;
     const color=view0==='planning'?COLORS[type]:usageColor(pct,opts.orangeAbove??85,opts.redAbove??95);
-    const body=view0==='planning'?`${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}${daySchedules[k] ? `<br>${esc(daySchedules[k].start)}-${esc(daySchedules[k].end)}` : ''}`:view0==='credits'?`${esc(creditText)}${compText}`:`${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}<br><b>${esc(creditText)}</b>${compText}`;
+    const safeCreditText=creditText.split('<br>').map(esc).join('<br>'); const body=view0==='planning'?`${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}${daySchedules[k] ? `<br>${esc(daySchedules[k].start)}-${esc(daySchedules[k].end)}` : ''}`:view0==='credits'?`${safeCreditText}${compText}`:`${esc(dayTypeLabel(type, permessoHours[k], workdayHours))}<br><b>${safeCreditText}</b>${compText}`;
     cells.push(`<button type="button" class="day" data-date="${k}" data-current="${type}" aria-label="${esc(label)}" title="${esc(label)}" style="border-color:${color};background:${color}33"><strong>${d}</strong><small>${body}</small></button>`);
   }
   const toolbar = DAY_TYPES.map((t) =>

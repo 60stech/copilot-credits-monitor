@@ -3,7 +3,7 @@ import { computePacing, usageIndicator, PLAN_CREDITS, dateKey, formatExhaustion,
 import { resolveTimeZone, dateKeyInTimeZone, toZonedPseudo, timeZoneLabel, isValidTimeZone, COMMON_TIME_ZONES, systemTimeZone } from './timezone';
 import { resolveLanguage, t, UiLanguage } from './i18n';
 import { fetchQuota, QuotaResult } from './quota';
-import { Snapshot, usedOnDay, dailySeries, pruneSnapshots } from './snapshots';
+import { Snapshot, usedOnDay, dailySeries, pruneSnapshots, deltaOnDay } from './snapshots';
 import { parseUsageCsv, breakdownFromRows, Breakdown } from './csv';
 import { renderDashboard, DashboardView } from './dashboard';
 import { PlansConfig, fetchRemotePlans, resolveLimit, planLimitChange, resolveOllamaIncludedUsd } from './plans';
@@ -19,7 +19,7 @@ import * as fs from 'fs';
 import { formatStatusBar, formatFreeIndicators, formatOllamaStatusBar, formatCombinedStatusBar, CompactStatusSegment, STATUS_BAR_PRIORITIES, STATUS_BAR_IDS, STATUS_BAR_NAMES, STATUS_BAR_PLACEHOLDER, STATUS_BAR_FALLBACK, safeStatusBarError, brandTooltipMarkdown, StatusBarFormat } from './statusbar';
 import { fetchOllamaCloud, fetchOllamaLocalModels, ollamaBreakdown, ollamaPlanLabel, OllamaResult, ProviderMode } from './ollama';
 import { CurrentChatModel, ChatProvider, mapModelToProvider, inferCurrentProvider, formatCurrentProvider, providerLabel, sourceLabel } from './currentProvider';
-import { chatTabIdentity, resolveSessionProvider, associateSessionProvider, SessionProviderMap, providerForMode } from './sessionProvider';
+import { chatTabIdentity, resolveSessionProvider, associateSessionProvider, removeSessionProvider, SessionProviderMap, providerForMode } from './sessionProvider';
 import { CompletionsProvider, formatChatIndicator, formatCompletionsIndicator, completionsProviderLabel } from './completionsProvider';
 import { AiStatusKind, effectiveOllamaCloudPlan, resolveAiStatusKind } from './statusProvider';
 import * as path from 'path';
@@ -107,7 +107,7 @@ function aiStatusKind(context: vscode.ExtensionContext, current = currentChat(co
     currentSource: current.source,
     ollamaPlan: configuredOllamaPlan(),
     copilotQuotaAvailable: Boolean(lastQuota?.premium || lastQuota?.chat || lastQuota?.completions),
-    ollamaCloudAvailable: Boolean(ollamaPacing(context, effectiveCloudPlan(context))),
+    ollamaCloudAvailable: Boolean(ollamaPacing(context, effectiveCloudPlan(context))), currentUpdatedAt: current.updatedAt,
   });
 }
 function activeChatTab() {
@@ -117,9 +117,10 @@ function activeChatTab() {
 function currentChat(context: vscode.ExtensionContext): { current: CurrentChatModel; note: string; sessionKey: string | null } {
   const manualModel = cfg().get<string>('currentChatModelManual', '').trim();
   const manualStored = context.globalState.get<CurrentChatModel | null>(CURRENT_CHAT_MANUAL_KEY, null);
-  const manual = manualModel ? { provider: mapModelToProvider({ id: manualModel, name: manualModel, localModels: lastOllama?.localModels ?? [] }), model: manualModel, source: 'manual' as const, updatedAt: new Date().toISOString() } : manualStored;
+  const manual = manualModel ? { provider: mapModelToProvider({ id: manualModel, name: manualModel, localModels: lastOllama?.localModels ?? [] }), model: manualModel, source: 'manual' as const, updatedAt: new Date().toISOString(), sessionKey: null } : manualStored;
   const inferred = inferCurrentProvider({
-    lastModel: lastOllama?.usage?.totals.groups[0]?.model ?? null,
+    // Ultimo modello Ollama usato = storico, mai inferenza chat corrente.
+    lastModel: null,
     routerEconomyModel: providerMode() === 'ollama' ? cfg().get<string>('ollamaRouterEconomyModel', '') : cfg().get<string>('routerEconomyModel', ''),
     providerMode: providerMode(), localModels: lastOllama?.localModels ?? [],
   });
@@ -128,6 +129,7 @@ function currentChat(context: vscode.ExtensionContext): { current: CurrentChatMo
     associations: context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}),
     manual, participant: context.globalState.get<CurrentChatModel | null>(CURRENT_CHAT_PARTICIPANT_KEY, null),
     lastUsed: context.globalState.get<CurrentChatModel | null>(CURRENT_CHAT_LAST_KEY, null), inferred,
+    providerMode: providerMode(), copilotQuotaAvailable: Boolean(lastQuota?.premium || lastQuota?.chat || lastQuota?.completions),
   });
   return { current: resolved.current ?? inferred, note: resolved.sourceNote, sessionKey: resolved.sessionKey };
 }
@@ -232,8 +234,13 @@ async function refresh(context: vscode.ExtensionContext, interactive = false): P
     if (quota.premium) {
       const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
       snaps.push({ at: new Date().toISOString(), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement });
-      await context.globalState.update(SNAP_KEY, pruneSnapshots(snaps, 400));
+      const pruned = pruneSnapshots(snaps, 400);
+      await context.globalState.update(SNAP_KEY, pruned);
       creditsDb?.insertSnapshot({ timestamp: new Date().toISOString(), plan: effectiveCopilotPlan().plan, quotaType: 'premium', used: Math.max(0, quota.premium.entitlement - quota.premium.remaining), remaining: quota.premium.remaining, entitlement: quota.premium.entitlement, resetDate: quota.quotaResetDate ?? undefined, source: 'endpoint-quota' });
+      // Delta giorno locale (timezone configurata; Free: bucket chat in premium).
+      // upsertDaily usa MAX: uno 0 del primo snapshot non cancella un delta gia' noto.
+      const todayDelta = deltaOnDay(pruned, todayKey(), uiTimeZone());
+      if (todayDelta) creditsDb?.upsertDaily(todayKey(), 'premium', todayDelta.credits, 0, 'copilot');
       creditsDb?.compact(new Date(), cfg().get<number>('keepDailyMonths', 0), cfg().get<number>('rawSnapshotDays', 7));
     }
   } catch (e) {
@@ -403,9 +410,52 @@ async function savePermessoHours(hours: PermessoHours): Promise<void> {
 let calendarPanel: vscode.WebviewPanel | undefined;
 let calendarOffset = 0;
 let calendarView: CalendarView = 'planning';
-function calendarUsage(context:vscode.ExtensionContext,budget:number|null):Record<string,DayCreditUsage>{const out:Record<string,DayCreditUsage>={};const snaps=context.globalState.get<Snapshot[]>(SNAP_KEY,[]);const days=mergeDays(aggregateDays(snaps,uiTimeZone()),context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY,[]));for(const d of days)out[d.day]={date:d.day,credits:d.credits,budget,source:d.source==='csv'?'CSV':'snapshot delta',estimated:d.estimated,providerDetails:'Copilot'};for(const provider of ['copilot','ollama']){for(const d of creditsDb?.dailyUsageDetailed(provider)??[]){const cur=out[d.day]??{date:d.day,credits:0,budget};if(provider==='ollama'){cur.credits=(cur.credits??0)+d.credits;cur.providerDetails=[cur.providerDetails,'Ollama'].filter(Boolean).join(', ')}else if(!out[d.day])cur.credits=d.credits;if(d.completions)cur.completions=d.completions;cur.source=[cur.source,'SQLite'].filter(Boolean).join('+');out[d.day]=cur}const tasks=new Map<string,string[]>();for(const r of creditsDb?.dailyBreakdown(provider)??[]){const a=tasks.get(r.day)??[];a.push(`${provider} ${r.task}/${r.model} ${r.credits.toFixed(1)}`);tasks.set(r.day,a)}for(const [day,a] of tasks){const cur=out[day]??{date:day,credits:null,budget};cur.taskDetails=[cur.taskDetails,...a.slice(0,6)].filter(Boolean).join('; ');out[day]=cur}}const comp=lastQuota?.completions;const compBudget=comp&&!comp.unlimited&&comp.entitlement?comp.entitlement/Math.max(1,currentPacing(context)?.pacing.periodWorkdays??22):null;for(const u of Object.values(out))u.completionsBudget=compBudget;return out}
+function calendarUsage(context: vscode.ExtensionContext, budget: number | null): Record<string, DayCreditUsage> {
+  const out: Record<string, DayCreditUsage> = {};
+  const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
+  const days = mergeDays(aggregateDays(snaps, uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []));
+  for (const d of days) out[d.day] = {
+    date: d.day, credits: d.credits, budget,
+    source: d.source === 'csv' ? 'CSV' : 'snapshot delta', estimated: d.estimated,
+    providerDetails: 'Copilot', unattributedCredits: d.unattributedCredits ?? 0, lowerBound: d.lowerBound,
+  };
+  for (const provider of ['copilot', 'ollama']) {
+    for (const d of creditsDb?.dailyUsageDetailed(provider) ?? []) {
+      const cur = out[d.day] ?? { date: d.day, credits: 0, budget };
+      if (provider === 'ollama') {
+        cur.credits = (cur.credits ?? 0) + d.credits;
+        cur.providerDetails = [cur.providerDetails, 'Ollama'].filter(Boolean).join(', ');
+      } else if (!out[d.day]) {
+        cur.credits = d.credits;
+      } else if (d.credits > (cur.credits ?? 0)) {
+        // SQLite/CSV puo' correggere un delta snapshot parziale, ma uno 0
+        // SQLite non sovrascrive mai un delta snapshot corretto.
+        cur.credits = d.credits;
+        if (d.credits > 0) { cur.unattributedCredits = 0; cur.lowerBound = false; }
+      }
+      if (d.completions) cur.completions = Math.max(cur.completions ?? 0, d.completions);
+      cur.source = [cur.source, 'SQLite'].filter(Boolean).join('+');
+      out[d.day] = cur;
+    }
+    const tasks = new Map<string, string[]>();
+    for (const r of creditsDb?.dailyBreakdown(provider) ?? []) {
+      const a = tasks.get(r.day) ?? [];
+      a.push(`${provider} ${r.task}/${r.model} ${r.credits.toFixed(1)}`);
+      tasks.set(r.day, a);
+    }
+    for (const [day, a] of tasks) {
+      const cur = out[day] ?? { date: day, credits: null, budget };
+      cur.taskDetails = [cur.taskDetails, ...a.slice(0, 6)].filter(Boolean).join('; ');
+      out[day] = cur;
+    }
+  }
+  const comp = lastQuota?.completions;
+  const compBudget = comp && !comp.unlimited && comp.entitlement ? comp.entitlement / Math.max(1, currentPacing(context)?.pacing.periodWorkdays ?? 22) : null;
+  for (const u of Object.values(out)) u.completionsBudget = compBudget;
+  return out;
+}
 const markUndoStack: MarkChange[] = [];
-function openCalendar(context: vscode.ExtensionContext): void {
+function openCalendar(context: vscode.ExtensionContext, refreshQuota = true): void {
   if (!calendarPanel) {
     calendarPanel = vscode.window.createWebviewPanel('copilotCredits.calendar', t(uiLanguage(), 'calendar'), vscode.ViewColumn.One, { enableScripts: true });
     calendarPanel.onDidDispose(() => { calendarPanel = undefined; });
@@ -479,10 +529,18 @@ function openCalendar(context: vscode.ExtensionContext): void {
         await saveDayMarks(merged);
         for (const [date, type] of Object.entries(suggested)) if (!dayMarks()[date]) creditsDb?.saveDayMark(date, type);
       }
-      updateStatusBar(context); // ricalcolo immediato budget/media/esaurimento/guardrail
-      openCalendar(context);
+      updateStatusBar(context); // ricalcolo immediato + rerender calendario aperto, stessa vista/mese
     });
   }
+  renderCalendarPanel(context);
+  calendarPanel.reveal(vscode.ViewColumn.One);
+  // Apertura calendario: refresh quota; a fine refresh updateStatusBar
+  // ri-renderizza il pannello aperto con consumo oggi aggiornato.
+  if (refreshQuota) void refresh(context);
+}
+
+function renderCalendarPanel(context: vscode.ExtensionContext): void {
+  if (!calendarPanel) return;
   const now = new Date();
   const zonedNow = toZonedPseudo(now, uiTimeZone()); const shown = new Date(zonedNow.getFullYear(), zonedNow.getMonth() + calendarOffset, 1);
   const cur = currentPacing(context);
@@ -501,7 +559,6 @@ function openCalendar(context: vscode.ExtensionContext): void {
     canUndo: markUndoStack.length > 0, language: uiLanguage(), timeZoneLabel: timeZoneLabel(uiTimeZone()),
     history: (creditsDb?.listDayMarkHistory(12) ?? []) as MarkChange[], view: context.globalState.get<CalendarView>('copilotCredits.calendarView',calendarView), usage: calendarUsage(context,cur?.pacing.dailyBudgetBase??null), orangeAbove: cfg().get<number>('warnAtPercent',85), redAbove: cfg().get<number>('alertAtPercent',95),
   });
-  calendarPanel.reveal(vscode.ViewColumn.One);
 }
 
 function currentPacing(context: vscode.ExtensionContext) {
@@ -509,7 +566,7 @@ function currentPacing(context: vscode.ExtensionContext) {
   if (!premium) return null;
   const { entitlement, label, displayLabel, sourceLabel } = planEntitlement(premium.entitlement);
   const snaps = context.globalState.get<Snapshot[]>(SNAP_KEY, []);
-  const usedToday = usedOnDay(snaps, todayKey()) ?? undefined;
+  const usedToday = usedOnDay(snaps, todayKey(), uiTimeZone()) ?? undefined;
   const pacing = pacingFor(context, entitlement, premium.remaining, usedToday);
   return { pacing, entitlement, label, displayLabel, sourceLabel, remaining: premium.remaining, snaps };
 }
@@ -903,9 +960,23 @@ function showStatusBarFallback(error: unknown): void {
   statusBar.show();
 }
 
+let rerenderingOpenPanels = false;
+function rerenderOpenPanels(context: vscode.ExtensionContext): void {
+  if (rerenderingOpenPanels) return;
+  rerenderingOpenPanels = true;
+  try {
+    // Calendario/dashboard aperti seguono status bar/refresh senza chiudersi
+    // e senza perdere vista o mese selezionato (stato in calendarOffset/view).
+    if (calendarPanel) renderCalendarPanel(context);
+    for (const [view, panel] of panels) renderDashboardPanel(context, view, panel);
+  } catch { /* pannello chiuso durante rerender: status bar resta prioritaria */ }
+  finally { rerenderingOpenPanels = false; }
+}
+
 function updateStatusBar(context: vscode.ExtensionContext): void {
   try {
     updateStatusBarUnsafe(context);
+    rerenderOpenPanels(context);
     // Invariante finale in entrambi i formati: il main non resta mai nascosto.
     statusBar.show();
   } catch (error) {
@@ -1047,8 +1118,7 @@ function ollamaDashboardData(context: vscode.ExtensionContext) {
 }
 
 
-function openDashboard(context: vscode.ExtensionContext, view: DashboardView = 'dashboard'): void {
-  const cur = currentPacing(context);
+function openDashboard(context: vscode.ExtensionContext, view: DashboardView = 'dashboard', refreshQuota = true): void {
   const titles: Record<DashboardView, string> = { dashboard: 'Copilot Credits', models: t(uiLanguage(), 'modelsAndTasks'), completions: t(uiLanguage(), 'autocomplete'), ollama: 'Ollama' };
   let panel = panels.get(view);
   if (panel) panel.reveal(vscode.ViewColumn.One);
@@ -1057,6 +1127,12 @@ function openDashboard(context: vscode.ExtensionContext, view: DashboardView = '
     panels.set(view, panel);
     panel.onDidDispose(() => panels.delete(view));
   }
+  renderDashboardPanel(context, view, panel);
+  if (refreshQuota) void refresh(context);
+}
+
+function renderDashboardPanel(context: vscode.ExtensionContext, view: DashboardView, panel: vscode.WebviewPanel): void {
+  const cur = currentPacing(context);
   if (!cur) {
     panel.webview.html = renderDashboard({
       view, taskCategories: classifyOptions(context).categories,
@@ -1078,7 +1154,7 @@ function openDashboard(context: vscode.ExtensionContext, view: DashboardView = '
     fetchedAt: lastQuota?.fetchedAt ?? new Date().toISOString(),
     stale: Boolean(lastQuota?.stale),
     error: lastError,
-    series: dailySeries(cur.snaps),
+    series: dailySeries(cur.snaps, uiTimeZone()),
     breakdown: context.globalState.get<Breakdown | null>(BREAKDOWN_KEY, null),
     sampleData: false,
     completions: lastQuota?.completions ?? null,
@@ -1516,7 +1592,8 @@ async function selectCurrentChatProviderCommand(context: vscode.ExtensionContext
     { label: `${check('copilot')}🤖 Copilot`, id: 'copilot', provider: 'copilot', model: cfg().get<string>('routerEconomyModel', 'Copilot'), description: tab?.isChatLike ? `associa chat «${tab.label}»` : 'selezione manuale' },
     { label: `${check('ollama-cloud')}🦙☁ Ollama Pro/cloud`, id: 'ollama-cloud', provider: 'ollama-cloud', model: cfg().get<string>('ollamaRouterEconomyModel', 'glm-5.3-flash:cloud'), description: tab?.isChatLike ? `associa chat «${tab.label}»` : 'selezione manuale' },
     { label: `${check('ollama-local')}🦙💻 Ollama locale`, id: 'ollama-local', provider: 'ollama-local', model: lastOllama?.localModels[0] ?? 'modello locale', description: 'illimitato, statistiche dichiarate' },
-    { label: `${check('auto')}🔄 Automatico chat corrente`, id: 'auto', description: 'participant/inferenza dichiarata, rimuove manuale' },
+    { label: `${check('auto')}🔄 Automatico chat corrente`, id: 'auto', description: 'pulisce manuale/participant/associazione stale di questa chat' },
+    { label: '🧹 Reset associazioni provider', id: 'reset-associations', description: 'cancella tutte le associazioni chat/provider e memorie stale' },
     { label: '🔎 Scegli modello disponibile VS Code…', id: 'models', description: 'elenco selectChatModels, non prova selezione picker' },
   ];
   const picked = await vscode.window.showQuickPick(items, {
@@ -1525,14 +1602,11 @@ async function selectCurrentChatProviderCommand(context: vscode.ExtensionContext
   });
   if (!picked) return;
   if (picked.id === 'auto') {
-    await context.globalState.update(CURRENT_CHAT_MANUAL_KEY, null);
-    await cfg().update('currentChatModelManual', '', vscode.ConfigurationTarget.Global);
-    if (tab?.isChatLike) {
-      const map = { ...context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}) };
-      delete map[tab.key];
-      await context.globalState.update(SESSION_PROVIDER_MAP_KEY, map);
-    }
-    updateStatusBar(context);
+    await resetCurrentChatProvider(context, tab, false);
+    return;
+  }
+  if (picked.id === 'reset-associations') {
+    await resetCurrentChatProvider(context, tab, true);
     return;
   }
   if (picked.id === 'models') {
@@ -1559,9 +1633,24 @@ async function selectCurrentChatProviderCommand(context: vscode.ExtensionContext
   }
 }
 
+async function resetCurrentChatProvider(context: vscode.ExtensionContext, tab = activeChatTab(), allAssociations = false): Promise<void> {
+  await context.globalState.update(CURRENT_CHAT_MANUAL_KEY, null);
+  await context.globalState.update(CURRENT_CHAT_PARTICIPANT_KEY, null);
+  await context.globalState.update(CURRENT_CHAT_LAST_KEY, null);
+  await cfg().update('currentChatModelManual', '', vscode.ConfigurationTarget.Global);
+  const map = allAssociations ? {} : removeSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab?.isChatLike ? tab : null);
+  await context.globalState.update(SESSION_PROVIDER_MAP_KEY, map);
+  updateStatusBar(context);
+  vscode.window.showInformationMessage(allAssociations ? 'Copilot Credits: associazioni provider azzerate.' : 'Copilot Credits: provider chat corrente rimesso in Automatico, memorie stale pulite.');
+}
+
 async function saveCurrentChatSelection(context: vscode.ExtensionContext, selected: CurrentChatModel, tab = activeChatTab()): Promise<void> {
-  await context.globalState.update(CURRENT_CHAT_MANUAL_KEY, selected);
-  await context.globalState.update(CURRENT_CHAT_LAST_KEY, selected);
+  const scoped: CurrentChatModel = { ...selected, sessionKey: tab?.isChatLike ? tab.key : null };
+  await context.globalState.update(CURRENT_CHAT_MANUAL_KEY, scoped);
+  // Manuale esplicito supersede participant/ultimo usato stale di altre chat.
+  await context.globalState.update(CURRENT_CHAT_PARTICIPANT_KEY, null);
+  await context.globalState.update(CURRENT_CHAT_LAST_KEY, null);
+  selected = scoped;
   if (tab?.isChatLike) {
     const map = associateSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab, selected);
     await context.globalState.update(SESSION_PROVIDER_MAP_KEY, map);
@@ -1661,6 +1750,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('copilotCredits.selectCurrentChatProvider', () => selectCurrentChatProviderCommand(context)),
     vscode.commands.registerCommand('copilotCredits.associateChatProvider', () => selectCurrentChatProviderCommand(context)),
     vscode.commands.registerCommand('copilotCredits.selectCompletionsProvider', () => selectCompletionsProviderCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.resetChatProviderAssociations', () => resetCurrentChatProvider(context, activeChatTab(), true)),
     vscode.commands.registerCommand('copilotCredits.openModels', () => openDashboard(context, 'models')),
     vscode.commands.registerCommand('copilotCredits.openCompletions', () => openDashboard(context, 'completions')),
     vscode.commands.registerCommand('copilotCredits.importCsv', () => importCsv(context)),
@@ -1702,9 +1792,10 @@ export function activate(context: vscode.ExtensionContext): void {
         provider: mapModelToProvider({ vendor: model.vendor, family: model.family, id: model.id, name: model.name, localModels: lastOllama?.localModels ?? [] }),
         model: model.name, vendor: model.vendor, family: model.family, source: 'chat-participant', updatedAt: new Date().toISOString(),
       };
-      await context.globalState.update(CURRENT_CHAT_PARTICIPANT_KEY, selected);
-      await context.globalState.update(CURRENT_CHAT_LAST_KEY, selected);
       const tab = activeChatTab();
+      selected.sessionKey = tab?.isChatLike ? tab.key : null;
+      await context.globalState.update(CURRENT_CHAT_PARTICIPANT_KEY, selected);
+      await context.globalState.update(CURRENT_CHAT_LAST_KEY, null);
       if (tab?.isChatLike && selected.provider !== 'unknown') {
         await context.globalState.update(SESSION_PROVIDER_MAP_KEY, associateSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab, selected));
       }

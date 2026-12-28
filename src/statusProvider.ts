@@ -31,8 +31,11 @@ export function resolveAiStatusKind(input: {
   ollamaPlan?: string | null;
   copilotQuotaAvailable?: boolean;
   ollamaCloudAvailable?: boolean;
+  currentUpdatedAt?: string | null;
+  now?: Date;
 }): AiStatusKind {
   const mode = input.providerMode ?? 'copilot';
+  if (mode === 'copilot') return 'copilot';
 
   // Chat locale identificata/selezionata: sempre locale illimitato,
   // indipendentemente dal piano cloud salvato in ollamaPlan.
@@ -50,8 +53,11 @@ export function resolveAiStatusKind(input: {
     // balance/budget non deve sostituire una quota Copilot reale con
     // "Ollama Pro n/d". Se il cloud ha dati reali, o la scelta e'
     // manuale/participant, il segmento cloud resta visibile.
+    const participantStale = input.currentSource === 'chat-participant'
+      && (!input.currentUpdatedAt || !Number.isFinite(Date.parse(input.currentUpdatedAt))
+        || (input.now ?? new Date()).getTime() - Date.parse(input.currentUpdatedAt) > 30 * 60 * 1000);
     if (mode !== 'ollama'
-      && isWeakOllamaCloudInference(input.currentSource)
+      && (isWeakOllamaCloudInference(input.currentSource) || participantStale)
       && input.copilotQuotaAvailable
       && !input.ollamaCloudAvailable) {
       return 'copilot';
