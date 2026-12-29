@@ -130,6 +130,14 @@
       {
         "command": "copilotCredits.clearGitHubPat",
         "title": "Copilot Credits: rimuovi PAT GitHub"
+      },
+      {
+        "command": "copilotCredits.routerRecordOutcome",
+        "title": "Copilot Credits: registra esito task Router"
+      },
+      {
+        "command": "copilotCredits.routerABReport",
+        "title": "Copilot Credits: report A/B Router costo/task riuscito"
       }
     ],
     "configuration": {
@@ -155,10 +163,11 @@
         },
         "copilotCredits.plan": {
           "default": "auto",
-          "description": "Piano Copilot: auto (default) rileva da account GitHub access_type_sku/copilot_plan, con fallback prudente Free se premium assente, chat ≤200 e completions 2000; copilot_plan individual ambiguo non diventa Pro. Valore diverso da auto = manuale rispettato. Crediti/mese: Pro 1500, Pro+ 7000, Max 20000, Business 1900/utente pool, Enterprise 3900/utente pool, Free quota chat/completions da endpoint. Legacy = premium requests piani annuali pre-switch (300/1500) fino a rinnovo. Entitlement endpoint ha precedenza sui limiti.",
+          "description": "Piano Copilot: auto rileva entitlement/SKU account; valore diverso=override manuale. Router calibrato: Free/Student Auto-only, Pro senza premium esclusi, Pro+/Max/Business/Enterprise Powerful secondo policy, legacy premium requests. Crediti Pro 1500, Pro+ 7000, Max 20000, Business 1900 pool, Enterprise 3900 pool.",
           "enum": [
             "auto",
             "free",
+            "student",
             "pro",
             "proPlus",
             "max",
@@ -200,12 +209,12 @@
         "copilotCredits.remotePlansEnabled": {
           "type": "boolean",
           "default": true,
-          "description": "Scarica plans.json dal repo (solo dati JSON validati, nessuna telemetria) per aggiornare i limiti piano senza reinstallare. Disattiva per uso offline/privacy."
+          "description": "Scarica catalogo plans.json versionato (piani/modelli/prezzi, solo dati JSON schema stretto) da URL configurato; fallback cache/bundled. Disattiva per offline/privacy. URL vuoto=nessun fetch."
         },
         "copilotCredits.remotePlansUrl": {
           "type": "string",
           "default": "https://raw.githubusercontent.com/60stech/copilot-credits-monitor/main/plans.json",
-          "description": "URL raw di plans.json versionato nel repo."
+          "description": "URL HTTPS opzionale catalogo plans.json remoto. Default repo 60stech; vuoto usa solo bundled, nessun endpoint inventato."
         },
         "copilotCredits.remotePlansHours": {
           "type": "number",
@@ -290,13 +299,13 @@
         },
         "copilotCredits.routerEconomyModel": {
           "type": "string",
-          "default": "Claude Haiku 4.5",
-          "description": "Nome esatto modello economico nel picker Copilot, preselezionato negli agenti router."
+          "default": "MAI Code 2 Flash",
+          "description": "Legacy/migrazione Router: se routerTierModels è vuoto, valore personalizzato migra a Lightweight Copilot; chiave conservata per rollback. Free resta Auto-only."
         },
         "copilotCredits.routerPremiumModel": {
           "type": "string",
-          "default": "Claude Sonnet 4.5",
-          "description": "Nome esatto modello premium per escalation manuale nel piano router."
+          "default": "Claude Sonnet 5.6",
+          "description": "Legacy/migrazione Router: se routerTierModels è vuoto, valore personalizzato migra a Powerful Copilot se eleggibile nel piano; chiave conservata per rollback."
         },
         "copilotCredits.statusBarFormat": {
           "type": "string",
@@ -443,12 +452,12 @@
         "copilotCredits.ollamaRouterEconomyModel": {
           "type": "string",
           "default": "glm-5.3-flash:cloud",
-          "description": "Modello economico Ollama nel Router 60s Tech quando provider Ollama/Entrambi."
+          "description": "Legacy/migrazione Lightweight Ollama cloud; solo modelli :cloud nel router, niente locale."
         },
         "copilotCredits.ollamaRouterPremiumModel": {
           "type": "string",
           "default": "glm-5.3:cloud",
-          "description": "Modello premium Ollama per escalation Router 60s Tech."
+          "description": "Legacy/migrazione Powerful Ollama cloud; solo modelli :cloud nel router, niente locale."
         },
         "copilotCredits.currentChatProviderDisplay": {
           "type": "string",
@@ -520,6 +529,24 @@
           ],
           "default": "worked-absent",
           "description": "Attribuzione crediti non attribuiti: worked-absent ripartisce sui giorni lavorati senza dato pesati per ore; installation-date assegna tutto stimato al primo snapshot/installazione; today assegna tutto a oggi. Somma mese esatta, marcatura stimato."
+        },
+        "copilotCredits.routerTierModels": {
+          "type": "object",
+          "default": {},
+          "description": "Override modelli Router cloud per provider/piano/categoria/livello. Esempio {\"copilot\":{\"pro\":{\"Debug\":{\"versatile\":[\"GPT-6.1 Terra\"]}}},\"ollama-cloud\":{\"powerful\":[\"glm-5.4:cloud\"]}}. Modelli non eleggibili/policy-disabled vengono esclusi; Free resta Auto-only; niente locale nel router."
+        },
+        "copilotCredits.routerPolicyDisabledModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Modelli disabilitati da policy admin/utente da escludere sempre dal Router, anche se eleggibili per piano."
+        },
+        "copilotCredits.routerOverageOptIn": {
+          "type": "boolean",
+          "default": false,
+          "description": "Consenti esplicitamente escalation oltre 100% mese se esiste budget AI credits; default false=stop router a fine crediti."
         }
       },
       "title": "Copilot Credits Monitor"
@@ -559,7 +586,7 @@
       }
     ]
   },
-  "description": "Monitor GitHub Copilot AI Credits and Ollama Cloud/local usage: pacing by work hours, trend, task/model breakdown, guardrail and Router 60s Tech.",
+  "description": "Monitor GitHub Copilot AI Credits and Ollama Cloud/local usage: pacing, guardrail and plan-calibrated three-tier Router 60s Tech.",
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/sql.js": "^1.16.1",
@@ -577,9 +604,9 @@
   "scripts": {
     "compile": "tsc -p ./",
     "package": "vsce package",
-    "test": "npm run compile && node --test test/pacing.test.js"
+    "test": "npm run compile && node --test test/*.test.js"
   },
-  "version": "0.2.12",
+  "version": "0.3.0",
   "dependencies": {
     "sql.js": "^1.17.0"
   },
