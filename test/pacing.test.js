@@ -659,7 +659,7 @@ test('calendario marcature ridistribuiscono budget e media trend', () => {
 
 test('SQLite marcature calendario v4', async () => {
   const { CreditsDb, SCHEMA_VERSION } = require('../out/db');
-  assert.equal(SCHEMA_VERSION, 10);
+  assert.equal(SCHEMA_VERSION, 11);
   const db = await CreditsDb.open('/tmp/copilot-calendar-test.sqlite');
   db.saveDayMark('2027-01-21', 'ferie');
   db.saveDayMark('2027-01-22', 'permesso');
@@ -735,7 +735,7 @@ test('orario esplicito default 9-18 pausa13-14 e override giorno', () => {
 
 test('SQLite permesso ore e orario giorno v7 migrazione vecchia marcatura', async () => {
   const { CreditsDb, SCHEMA_VERSION } = require('../out/db');
-  assert.equal(SCHEMA_VERSION, 10);
+  assert.equal(SCHEMA_VERSION, 11);
   const db = await CreditsDb.open('/tmp/copilot-permesso-ore-test.sqlite');
   db.saveDayMark('2027-01-22', 'permesso', 4);
   db.saveDayMark('2027-01-25', 'permesso'); // vecchia senza ore
@@ -759,7 +759,7 @@ test('ripristino Router 60s Tech predefinito: template, preservazione utente, ba
   fs2.writeFileSync(path2.join(root, '.github/agents/router-60s-tech.agent.md'), 'MIA NOTA PRIMA\n<!-- copilot-credits-router:start -->\npiano personalizzato vecchio\n<!-- copilot-credits-router:end -->\nMIA NOTA DOPO\n');
   fs2.writeFileSync(path2.join(root, '.github/instructions/copilot-credits-router.instructions.md'), 'Istruzione utente senza marcatori da preservare\n');
   const diff = previewRouterDiff(root, plan);
-  assert.ok(diff.includes('Ripristino Router 60s Tech predefinito (template v1)'));
+  assert.ok(diff.includes('Ripristino Router 60s Tech predefinito (template v2)'));
   assert.ok(diff.includes('- piano personalizzato vecchio'));
   const restored = applyRouterPlan(root, plan, new Date('2026-12-28T13:40:00Z'));
   const agent = fs2.readFileSync(path2.join(root, '.github/agents/router-60s-tech.agent.md'), 'utf8');
@@ -774,13 +774,13 @@ test('ripristino Router 60s Tech predefinito: template, preservazione utente, ba
   assert.ok(fs2.readFileSync(path2.join(root, '.github/agents/router-60s-tech.agent.md'), 'utf8').includes('piano personalizzato vecchio'));
   assert.equal(fs2.readFileSync(path2.join(root, '.github/instructions/copilot-credits-router.instructions.md'), 'utf8'), 'Istruzione utente senza marcatori da preservare\n');
   const { CreditsDb, SCHEMA_VERSION } = require('../out/db');
-  assert.equal(SCHEMA_VERSION, 10);
+  assert.equal(SCHEMA_VERSION, 11);
   const dbFile = path2.join(root, 'test.sqlite');
   const db = await CreditsDb.open(dbFile);
   db.logRouterApplication(plan.preset, restored.backupDir, 'restore-default', plan.templateVersion);
   db.logRouterApplication(plan.preset, restored.backupDir, 'rollback');
   const logs = db.routerApplications();
-  assert.equal(logs[0].action, 'restore-default'); assert.equal(logs[0].template_version, 1);
+  assert.equal(logs[0].action, 'restore-default'); assert.equal(logs[0].template_version, 2);
   assert.equal(logs[1].action, 'rollback');
 });
 
@@ -809,8 +809,8 @@ test('ottimizzazione contesto chat: preset, limiti task, esclusioni, stima e tok
 
   const plan = buildRouterPlan('Bilanciato', { historicalMonthCredits: 1000, contextPreset: 'Risparmio' });
   assert.equal(plan.contextPreset, 'Risparmio');
-  assert.equal(plan.files.length, 3);
-  assert.equal(plan.files[2].relativePath, '.copilotignore');
+  assert.equal(plan.files.length, 6);
+  assert.equal(plan.files[5].relativePath, '.copilotignore');
   assert.ok(plan.files[0].content.includes('Ottimizzazione contesto chat (Risparmio)'));
   assert.match(plan.contextSavingText, /350 crediti risparmiati/);
   const root = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'context-router-test-'));
@@ -931,7 +931,7 @@ test('status compatto combinato: due cerchi indipendenti AI/completions colori d
   const fs = require('fs');
   const ext = fs.readFileSync('src/extension.ts', 'utf8');
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.version, '0.2.12');
+  assert.equal(pkg.version, '0.3.0');
   assert.equal(pkg.contributes.configuration.properties['copilotCredits.statusBarFormat'].default, 'compatto');
   assert.match(ext, /function updateCompactStatusBar[\s\S]*currentProviderStatusBar\.hide\(\);[\s\S]*completionsStatusBar\.hide\(\);[\s\S]*ollamaStatusBar\.hide\(\);/);
   assert.match(ext, /statusBar\.command = 'copilotCredits\.quickMenu'/);
