@@ -23,6 +23,9 @@ No. È un soft-lock volontario: avviso, stato bloccato e sblocco esplicito. Un'e
 ## Come seleziono Router 60s Tech?
 Se non lo vedi: comando **«Copilot Credits: installa Router 60s Tech nella selezione agenti»** (conferma, backup se esiste, scrive `~/.copilot/agents/router-60s-tech.agent.md`), poi apri una **nuova** Copilot Chat, selettore agente, scegli **Router 60s Tech**. Alternativa workspace: «Copilot Credits: piano router modelli». Participant chat: `@router60stech`.
 
+## Router 0.3.0: perché su Free non vedo nomi modello? E i modelli locali?
+Perché Free/Student è **Auto model selection only**: forzare nomi modello sarebbe una falsa promessa, quindi il generatore omette `model:` nominativo e il diff lo spiega; ottimizzi contesto, pacing, tetti e costo per task riuscito. Da Pro in su trovi la matrice Lightweight/Versatile/Powerful calibrata sul piano (Pro senza Opus/Fable/Sol/Astra/Carbon non inclusi; Business/Enterprise salvo policy admin/retention; legacy a premium requests). **Nessun modello locale entra nel router**: solo Copilot cloud e, se lo selezioni tu, Ollama cloud separato con budget proprio. Tre agenti per livello più entry Router, handoff confermato da te, niente routing automatico per richiesta. Catalogo bundled + remoto opzionale validato con fallback, disattivabile con `remotePlansEnabled: false`; migrazione settings 0.2.x automatica con rollback. Dettaglio e checklist verifica Free: [Router multi-modello](Router-multi-modello.md).
+
 ## Come ripristino il Router 60s Tech predefinito/originale?
 Comando «Copilot Credits: ripristina Router 60s Tech predefinito» (anche pulsante dashboard e impostazioni guidate): anteprima diff, conferma, backup versione corrente, ripristino sole sezioni gestite dal template versionato incluso nel VSIX, modifiche fuori marcatori preservate. Annulla con «Copilot Credits: rollback piano router».
 
