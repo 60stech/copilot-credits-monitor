@@ -8,14 +8,15 @@ import { parseUsageCsv, breakdownFromRows, Breakdown, UsageRow } from './csv';
 import { buildEstimatedAttribution, EstimatedAttribution, ESTIMATED_SOURCE } from './modelAttribution';
 import { fetchOfficialAiUsage } from './githubUsage';
 import { renderDashboard, DashboardView } from './dashboard';
-import { PlansConfig, fetchRemotePlans, resolveLimit, planLimitChange, resolveOllamaIncludedUsd } from './plans';
+import { PlansConfig, fetchRemotePlans, resolveLimit, planLimitChange, resolveOllamaIncludedUsd, getBundledCatalog, eligibleModels } from './plans';
 import { aggregateDays, aggregateMonths, historyToCsv, backfillDays, mergeDays, DayUsage } from './history';
 import { buildInsights } from './insights';
+import { aggregateRouterOutcomes, compareRouterAB, formatRouterABComparison } from './routerOutcomes';
 import { CreditsDb } from './db';
 import { normalizeTaskCategories, DEFAULT_TASK_CATEGORIES } from './taskCategories';
 import { evaluateGuardrail, unlockGuardrail, GuardrailState } from './guardrail';
 import { buildCalibration } from './calibration';
-import { buildRouterPlan, buildDefaultRouterPlan, previewRouterDiff, applyRouterPlan, rollbackRouterPlan, RouterPresetName } from './router';
+import { buildRouterPlan, buildDefaultRouterPlan, previewRouterDiff, applyRouterPlan, rollbackRouterPlan, RouterPresetName, RouterModelOverrides } from './router';
 import { ContextPresetName } from './contextOptimization';
 import * as fs from 'fs';
 import { formatStatusBar, formatFreeIndicators, formatOllamaStatusBar, formatCombinedStatusBar, CompactStatusSegment, STATUS_BAR_PRIORITIES, STATUS_BAR_IDS, STATUS_BAR_NAMES, STATUS_BAR_PLACEHOLDER, STATUS_BAR_FALLBACK, safeStatusBarError, brandTooltipMarkdown, StatusBarFormat } from './statusbar';
@@ -139,17 +140,48 @@ function currentChat(context: vscode.ExtensionContext): { current: CurrentChatMo
   });
   return { current: resolved.current ?? inferred, note: resolved.sourceNote, sessionKey: resolved.sessionKey };
 }
-function routerPlanFor(context: vscode.ExtensionContext, projected = 0) {
+function explicitSetting<T>(key: string): T | undefined {
+  const inspected = cfg().inspect<T>(key);
+  return inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue;
+}
+function routerTierModels(useOllama: boolean): RouterModelOverrides {
+  const configured = cfg().get<RouterModelOverrides>('routerTierModels', {});
+  if (configured && Object.keys(configured).length) return configured;
+  // Migrazione non distruttiva: vecchie chiavi restano per rollback. Solo valori
+  // esplicitamente impostati dall'utente diventano override; default 0.2.12
+  // Haiku/Sonnet 4.5 non bloccano la matrice 0.3.0.
+  const economy = explicitSetting<string>(useOllama ? 'ollamaRouterEconomyModel' : 'routerEconomyModel')?.trim();
+  const premium = explicitSetting<string>(useOllama ? 'ollamaRouterPremiumModel' : 'routerPremiumModel')?.trim();
+  const provider = useOllama ? 'ollama-cloud' : 'copilot';
+  const migrated: Record<string, string[]> = {};
+  if (economy && !['Claude Haiku 4.5'].includes(economy)) migrated.lightweight = [economy];
+  if (premium && !['Claude Sonnet 4.5'].includes(premium)) migrated.powerful = [premium];
+  return Object.keys(migrated).length ? { [provider]: migrated } : {};
+}
+function routerOptionsFor(context: vscode.ExtensionContext, projected = 0) {
   const current = currentChat(context).current;
   const useOllama = providerMode() === 'ollama' || providerForMode(current.provider) === 'ollama';
   const breakdown = useOllama ? context.globalState.get<Breakdown | null>(OLLAMA_BREAKDOWN_KEY, null) : liveCopilotBreakdown(context);
-  return buildRouterPlan(cfg().get<RouterPresetName>('routerPreset', 'Bilanciato'), {
-    economyModel: useOllama ? cfg().get<string>('ollamaRouterEconomyModel', 'glm-5.3-flash:cloud') : cfg().get<string>('routerEconomyModel', 'Claude Haiku 4.5'),
-    premiumModel: useOllama ? cfg().get<string>('ollamaRouterPremiumModel', 'glm-5.3:cloud') : cfg().get<string>('routerPremiumModel', 'Claude Sonnet 4.5'),
+  const workdays = cfg().get<number[]>('workdays', [1,2,3,4,5]);
+  const now = new Date(); const totalDays = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate();
+  let workdaysInMonth = 0; for (let d=1; d<=totalDays; d++) if (workdays.includes(((new Date(now.getFullYear(),now.getMonth(),d).getDay()+6)%7)+1)) workdaysInMonth++;
+  return {
+    provider: useOllama ? 'ollama-cloud' as const : 'copilot' as const,
+    plan: useOllama ? configuredOllamaPlan() : effectiveCopilotPlan().plan,
+    planCredits: useOllama ? null : (cfg().get<number>('creditsOverride',0) || null),
+    workdaysInMonth,
+    economyModel: useOllama ? cfg().get<string>('ollamaRouterEconomyModel', 'glm-5.3-flash:cloud') : cfg().get<string>('routerEconomyModel', 'MAI Code 2 Flash'),
+    premiumModel: useOllama ? cfg().get<string>('ollamaRouterPremiumModel', 'glm-5.3:cloud') : cfg().get<string>('routerPremiumModel', 'Claude Sonnet 5.6'),
+    tierModels: routerTierModels(useOllama),
+    policyDisabledModels: [...cfg().get<string[]>('routerPolicyDisabledModels', []), ...((remotePlans?.models ?? getBundledCatalog().models).filter(m => m.provider === (useOllama ? 'ollama-cloud' : 'copilot') && (m.exceptionOnly || !eligibleModels(useOllama ? configuredOllamaPlan() : effectiveCopilotPlan().plan, useOllama ? 'ollama-cloud' : 'copilot', remotePlans).some(e => e.id === m.id))).map(m => m.name))],
+    catalogVersion: remotePlans?.catalogVersion ?? getBundledCatalog().catalogVersion,
     historicalMonthCredits: breakdown?.total ?? (projected || null),
     contextPreset: cfg().get<ContextPresetName>('contextPreset', cfg().get<RouterPresetName>('routerPreset', 'Bilanciato')),
     includeCopilotIgnore: cfg().get<boolean>('contextExclusionsEnabled', true),
-  });
+  };
+}
+function routerPlanFor(context: vscode.ExtensionContext, projected = 0) {
+  return buildRouterPlan(cfg().get<RouterPresetName>('routerPreset', 'Bilanciato'), routerOptionsFor(context, projected));
 }
 
 let remotePlans: PlansConfig | null = null;
@@ -1357,11 +1389,11 @@ function renderDashboardPanel(context: vscode.ExtensionContext, view: DashboardV
     periodStartDate: periodStart(context).date, periodStartSource: periodStart(context).source,
     historyDays: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])),
     historyMonths: aggregateMonths(mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, []))),
-    insights: buildInsights({ contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: liveCopilotBreakdown(context), days: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
+    insights: buildInsights({ routerOutcomes: creditsDb?.routerOutcomeRows() ?? [], contextPreset: cfg().get<ContextPresetName>('contextPreset', 'Bilanciato'), breakdown: liveCopilotBreakdown(context), days: mergeDays(aggregateDays(cur.snaps,uiTimeZone()), context.globalState.get<DayUsage[]>(HISTORY_DAYS_KEY, [])), pacing: cur.pacing, entitlement: cur.entitlement }),
     orangeAbovePercent: cfg().get<number>('warnAtPercent', 85), redAbovePercent: cfg().get<number>('alertAtPercent', 95),
     guardrail: guardrailFor(context, cur.pacing.todayPercentOfBase),
     calibration: buildCalibration({ breakdown: liveCopilotBreakdown(context), entitlement: cur.entitlement, used: cur.pacing.used, workdaysRemainingAfterToday: cur.pacing.workdaysRemainingAfterToday, todayWeight: cur.pacing.todayWeight * (1 - cur.pacing.todayScheduleFraction), projectedMonthEnd: cur.pacing.projectedMonthEnd }),
-    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), language: uiLanguage(), timeZone: uiTimeZone(), ...ollamaDashboardData(context), officialSyncStatus: context.globalState.get<OfficialSyncState | null>(OFFICIAL_SYNC_STATE_KEY, null)?.message ?? null,
+    routerPlan: routerPlanFor(context, cur.pacing.projectedMonthEnd), routerOutcomes: aggregateRouterOutcomes(creditsDb?.routerOutcomeRows() ?? []).cells.map(c=>({category:c.category??"Non classificato",tier:c.tier??"unknown",model:c.model??"unknown",attempts:c.tasks,successes:c.successes,escalations:c.escalations,credits:c.totalCredits??0,creditsPerSuccess:c.costPerSuccessfulTask,successRate:c.successRate,sampleSufficient:c.sampleSufficient})), routerAB: routerABSummary(context), language: uiLanguage(), timeZone: uiTimeZone(), ...ollamaDashboardData(context), officialSyncStatus: context.globalState.get<OfficialSyncState | null>(OFFICIAL_SYNC_STATE_KEY, null)?.message ?? null,
   });
 }
 
@@ -1388,23 +1420,23 @@ function routerUserAgentPath(): string {
 }
 
 async function installRouterUserAgentCommand(context: vscode.ExtensionContext): Promise<void> {
-  const target = routerUserAgentPath();
   const plan = routerPlanFor(context);
-  const content = plan.files[0].content;
-  const exists = fs.existsSync(target);
+  const agentFiles = plan.files.filter(f => f.relativePath.startsWith('.github/agents/'));
+  const dir = path.dirname(routerUserAgentPath());
+  const existing = agentFiles.filter(f => fs.existsSync(path.join(dir, path.basename(f.relativePath))));
   const confirm = await vscode.window.showWarningMessage(
-    `${exists ? 'Aggiornare' : 'Installare'} Router 60s Tech per tutti i workspace in ${target}? Dopo l'installazione apri una nuova Copilot Chat e seleziona agente «Router 60s Tech».${exists ? ' Il file esistente viene salvato come backup .bak con timestamp.' : ''}`,
-    { modal: true }, exists ? 'Aggiorna con backup' : 'Installa Router');
+    `${existing.length ? 'Aggiornare' : 'Installare'} Router 60s Tech (${plan.planLabel}, 4 agenti Lightweight/Versatile/Powerful+entry) per tutti i workspace in ${dir}? ${plan.autoOnly ? 'Free Auto-only: nessun modello nominativo forzato. ' : ''}Dopo l'installazione apri una nuova Copilot Chat e seleziona «Router 60s Tech».${existing.length ? ' I file esistenti vengono salvati come backup .bak con timestamp.' : ''}`,
+    { modal: true }, existing.length ? 'Aggiorna con backup' : 'Installa Router');
   if (!confirm) return;
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  let backup = '';
-  if (exists) {
-    backup = `${target}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-    fs.copyFileSync(target, backup);
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  for (const file of agentFiles) {
+    const target = path.join(dir, path.basename(file.relativePath));
+    if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.bak-${stamp}`);
+    fs.writeFileSync(target, file.content, 'utf8');
   }
-  fs.writeFileSync(target, content, 'utf8');
   await context.globalState.update(ROUTER_USER_PROMPT_DISMISSED_KEY, true);
-  vscode.window.showInformationMessage(`Copilot Credits: Router 60s Tech installato in ${target}.${backup ? ` Backup: ${backup}.` : ''} Apri una nuova Copilot Chat: selettore agente → Router 60s Tech. In alternativa participant @router60stech.`);
+  vscode.window.showInformationMessage(`Copilot Credits: Router 60s Tech ${plan.planLabel} installato (${agentFiles.length} agenti) in ${dir}. Apri una nuova Copilot Chat: selettore agente → Router 60s Tech.`);
 }
 
 async function maybePromptRouterUserAgent(context: vscode.ExtensionContext): Promise<void> {
@@ -1432,7 +1464,7 @@ async function routerPlanCommand(context: vscode.ExtensionContext): Promise<void
   const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: diff });
   await vscode.window.showTextDocument(doc, { preview: true });
   const confirm = await vscode.window.showWarningMessage(
-    `Applicare Piano di router 60s Tech (${preset}, contesto ${contextPreset})? Crea/aggiorna profilo selezionabile «Router 60s Tech», istruzioni contesto ed esclusioni proposte .copilotignore (avviso: non controllo ufficiale GitHub), solo sezione gestita con marcatori, backup prima. Selezione profilo e cambio modello restano tuoi se Copilot non li automatizza.`,
+    `Applicare Piano di router 60s Tech (${preset}, contesto ${contextPreset})? Crea/aggiorna 4 agenti Router 60s Tech calibrati sul piano, istruzioni contesto ed esclusioni proposte .copilotignore (avviso: non controllo ufficiale GitHub), solo sezione gestita con marcatori, backup prima. Selezione profilo e cambio modello restano tuoi se Copilot non li automatizza.`,
     { modal: true }, 'Applica con backup');
   if (confirm !== 'Applica con backup') return;
   const result = applyRouterPlan(root, plan);
@@ -1445,7 +1477,7 @@ async function routerRestoreDefaultCommand(context: vscode.ExtensionContext): Pr
   const folders = vscode.workspace.workspaceFolders;
   if (!folders?.length) { vscode.window.showWarningMessage('Copilot Credits: apri una cartella workspace per ripristinare il Router 60s Tech predefinito.'); return; }
   const root = folders[0].uri.fsPath;
-  const plan = buildDefaultRouterPlan(context.extensionPath);
+  const plan = buildDefaultRouterPlan(context.extensionPath, routerOptionsFor(context));
   const diff = previewRouterDiff(root, plan);
   const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: diff });
   await vscode.window.showTextDocument(doc, { preview: true });
@@ -1457,6 +1489,44 @@ async function routerRestoreDefaultCommand(context: vscode.ExtensionContext): Pr
   await context.globalState.update(ROUTER_BACKUP_KEY, result.backupDir);
   creditsDb?.logRouterApplication(plan.preset, result.backupDir, 'restore-default', plan.templateVersion ?? null);
   vscode.window.showInformationMessage(`Copilot Credits: Router 60s Tech predefinito ripristinato (${result.written.join(', ')}). Backup versione corrente: ${result.backupDir}. Per annullare: «Copilot Credits: rollback piano router».`);
+}
+
+function routerABSummary(context: vscode.ExtensionContext): string | null {
+  const rows = creditsDb?.routerOutcomeRows() ?? [];
+  if (!rows.length) return 'nessun esito registrato; campione insufficiente, nessuna raccomandazione.';
+  const categories = [...new Set(rows.map(r => r.category))];
+  const lines: string[] = [];
+  for (const category of categories) {
+    const cells = aggregateRouterOutcomes(rows.filter(r => r.category === category)).cells;
+    if (cells.length < 2) { lines.push(`${category}: una sola cella, A/B non possibile.`); continue; }
+    const sorted = [...cells].sort((a,b)=>(a.costPerSuccessfulTask??Infinity)-(b.costPerSuccessfulTask??Infinity));
+    const cmp = compareRouterAB(rows, { category, a:{provider:sorted[0].provider,plan:sorted[0].plan,tier:sorted[0].tier,model:sorted[0].model}, b:{provider:sorted[1].provider,plan:sorted[1].plan,tier:sorted[1].tier,model:sorted[1].model}, aLabel:`${sorted[0].tier}/${sorted[0].model}`, bLabel:`${sorted[1].tier}/${sorted[1].model}` });
+    lines.push(formatRouterABComparison(cmp));
+  }
+  return lines.join(' ');
+}
+async function routerRecordOutcomeCommand(context: vscode.ExtensionContext): Promise<void> {
+  if (!creditsDb) { vscode.window.showWarningMessage('Copilot Credits: database non disponibile, esito Router non registrato.'); return; }
+  const plan = routerPlanFor(context);
+  const category = await vscode.window.showQuickPick(plan.rules.map(r=>r.category), { title: 'Esito Router: categoria task' }); if (!category) return;
+  const rule = plan.rules.find(r=>r.category===category)!;
+  const tier = await vscode.window.showQuickPick(['lightweight','versatile','powerful','auto'], { title: 'Esito Router: livello usato', placeHolder: `consigliato ${rule.tier}` }); if (!tier) return;
+  const model = await vscode.window.showInputBox({ title: 'Esito Router: modello usato', value: plan.autoOnly ? 'Auto' : rule.initialModels[0], prompt: 'Nome modello dichiarato; nessun prompt/codice viene salvato.' }); if (model === undefined) return;
+  const successPick = await vscode.window.showQuickPick(['Riuscito','Fallito'], { title: 'Esito Router: successo dichiarato' }); if (!successPick) return;
+  const attemptsText = await vscode.window.showInputBox({ title: 'Tentativi totali inclusi falliti ed escalation', value: '1', validateInput: v => /^[1-9]\d*$/.test(v.trim()) ? null : 'Intero >= 1' }); if (!attemptsText) return;
+  const escalationText = await vscode.window.showInputBox({ title: 'Numero escalation di livello', value: '0', validateInput: v => /^\d+$/.test(v.trim()) && Number(v) < Number(attemptsText) ? null : 'Intero >=0 e minore dei tentativi' }); if (escalationText === undefined) return;
+  const creditsText = await vscode.window.showInputBox({ title: 'Crediti totali task inclusi falliti/escalation (vuoto = ignoti)', value: '', validateInput: v => !v.trim() || Number.isFinite(Number(v.replace(',','.'))) && Number(v.replace(',','.'))>=0 ? null : 'Numero >=0 oppure vuoto' }); if (creditsText === undefined) return;
+  const regressionPick = await vscode.window.showQuickPick(['Non dichiarato','Nessuna regressione','Regressione'], { title: 'Regressione dichiarata' }); if (!regressionPick) return;
+  try {
+    creditsDb.recordRouterOutcome({ provider: plan.provider, plan: plan.plan, category, tier, model, attempts: Number(attemptsText), success: successPick==='Riuscito', escalationCount: Number(escalationText), credits: creditsText.trim() ? Number(creditsText.replace(',','.')) : null, regression: regressionPick==='Non dichiarato' ? null : regressionPick==='Regressione', source: 'manual' });
+  } catch (e) { vscode.window.showErrorMessage(`Copilot Credits: esito Router non valido: ${e instanceof Error ? e.message : String(e)}`); return; }
+  vscode.window.showInformationMessage('Copilot Credits: esito Router registrato. Dashboard aggiornata con costo/task riuscito e campione.');
+  openDashboard(context, 'dashboard');
+}
+async function routerABReportCommand(context: vscode.ExtensionContext): Promise<void> {
+  const summary = routerABSummary(context) ?? 'Nessun dato A/B.';
+  const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: `# Router 60s Tech — report A/B\n\n${summary}\n\nRegola: raccomandazione solo con almeno 10 task per cella, costo/task riuscito calcolabile, regressioni dichiarate e non superiori, success-rate entro tolleranza dichiarata. Crediti Copilot e Ollama non sono confrontati tra provider.\n` });
+  await vscode.window.showTextDocument(doc, { preview: true });
 }
 
 async function routerRollbackCommand(context: vscode.ExtensionContext): Promise<void> {
@@ -2029,6 +2099,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('copilotCredits.installRouterUserAgent', () => installRouterUserAgentCommand(context)),
     vscode.commands.registerCommand('copilotCredits.routerPlan', () => routerPlanCommand(context)),
     vscode.commands.registerCommand('copilotCredits.routerRollback', () => routerRollbackCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.routerRecordOutcome', () => routerRecordOutcomeCommand(context)),
+    vscode.commands.registerCommand('copilotCredits.routerABReport', () => routerABReportCommand(context)),
     vscode.commands.registerCommand('copilotCredits.routerRestoreDefault', () => routerRestoreDefaultCommand(context)),
     vscode.commands.registerCommand('copilotCredits.openDataFolder', async () => {
       await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(dbFilePath));
@@ -2064,7 +2136,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await context.globalState.update(SESSION_PROVIDER_MAP_KEY, associateSessionProvider(context.globalState.get<SessionProviderMap>(SESSION_PROVIDER_MAP_KEY, {}), tab, selected));
       }
       updateStatusBar(context);
-      stream.markdown(`**Router 60s Tech** — provider rilevato da questa richiesta: **${formatCurrentProvider(selected)}** (${model.vendor}/${model.family}).\n\nClassifica task Planning/Ricerche/Programmazione/Debug/Progettazione, modello economico default, premium solo escalation, contesto minimo, stop/conferma oltre 85/95/110%. Status bar aggiornata per questa chat quando identificabile; API VS Code non espone modello picker della chat generica.`);
+      stream.markdown(`**Router 60s Tech** — provider rilevato da questa richiesta: **${formatCurrentProvider(selected)}** (${model.vendor}/${model.family}).\n\nClassifica task Planning/Ricerche/Programmazione/Debug/Progettazione, tre livelli cloud calibrati sul piano, Free Auto-only, handoff confermato, contesto minimo, stop/conferma oltre 85/95/110%. Status bar aggiornata per questa chat quando identificabile; API VS Code non espone modello picker della chat generica.`);
       return {};
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {

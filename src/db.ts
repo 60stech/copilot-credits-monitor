@@ -10,8 +10,11 @@ import initSqlJs, { Database } from 'sql.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import {
+  RouterOutcomeInput, StoredRouterOutcome, validateRouterOutcome,
+} from './routerOutcomes';
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 const MIGRATIONS: string[] = [`
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -117,6 +120,29 @@ ALTER TABLE breakdown ADD COLUMN timestamp TEXT;
 ALTER TABLE breakdown ADD COLUMN attribution_key TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_breakdown_attribution_key ON breakdown(attribution_key) WHERE attribution_key IS NOT NULL;
 ALTER TABLE monthly_breakdown ADD COLUMN timestamp TEXT;
+`, `
+-- v11: esiti task Router 60s Tech (0.3.0). Una riga = un task dichiarato,
+-- attempts/credits includono tentativi falliti ed escalation. Solo metadati:
+-- mai prompt, codice, titoli sessione o segreti. Tabella nuova, DB esistenti
+-- intatti: la migrazione aggiunge senza toccare le tabelle precedenti.
+CREATE TABLE IF NOT EXISTS router_outcomes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'unknown',
+  plan TEXT NOT NULL DEFAULT 'unknown',
+  category TEXT NOT NULL,
+  tier TEXT NOT NULL DEFAULT 'unknown',
+  model TEXT NOT NULL DEFAULT 'unknown',
+  attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 1),
+  success INTEGER NOT NULL CHECK (success IN (0, 1)),
+  escalation_count INTEGER NOT NULL DEFAULT 0 CHECK (escalation_count >= 0 AND escalation_count < attempts),
+  regression INTEGER CHECK (regression IN (0, 1)),
+  credits REAL CHECK (credits IS NULL OR credits >= 0),
+  duration_ms REAL CHECK (duration_ms IS NULL OR duration_ms >= 0),
+  source TEXT NOT NULL DEFAULT 'manual'
+);
+CREATE INDEX IF NOT EXISTS idx_router_outcomes_cell ON router_outcomes(category, provider, plan, tier, model);
+CREATE INDEX IF NOT EXISTS idx_router_outcomes_ts ON router_outcomes(timestamp);
 `];
 
 export class CreditsDb {
@@ -462,17 +488,70 @@ export class CreditsDb {
        FROM monthly_breakdown GROUP BY category, classification_source ORDER BY credits DESC`);
   }
 
+
+  /**
+   * Registra un esito task router (successo dichiarato, mai inferito).
+   * Valida/normalizza con routerOutcomes: campi extra (prompt/codice/segreti)
+   * vengono scartati, provider/piano/tier/source sono whitelist.
+   * Lancia Error con i motivi se l'esito non e' valido: niente righe mezze.
+   */
+  recordRouterOutcome(input: RouterOutcomeInput): StoredRouterOutcome {
+    const { ok, outcome, errors } = validateRouterOutcome(input);
+    if (!ok || !outcome) throw new Error(`Esito router non valido: ${errors.join(' ')}`);
+    this.db.run(
+      `INSERT INTO router_outcomes(timestamp,provider,plan,category,tier,model,attempts,success,escalation_count,regression,credits,duration_ms,source)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [outcome.timestamp, outcome.provider, outcome.plan, outcome.category, outcome.tier, outcome.model,
+       outcome.attempts, outcome.success ? 1 : 0, outcome.escalationCount,
+       outcome.regression === null ? null : outcome.regression ? 1 : 0,
+       outcome.credits, outcome.durationMs, outcome.source]);
+    const idRows = this.query<{ id: number }>('SELECT last_insert_rowid() AS id');
+    this.save();
+    return { ...outcome, id: Number(idRows[0]?.id ?? 0) };
+  }
+
+  /** Esiti router per dashboard/aggregazioni, dal piu' vecchio al piu' recente. */
+  routerOutcomeRows(filter: {
+    provider?: string; plan?: string; category?: string; tier?: string;
+    model?: string; source?: string; since?: string; until?: string; limit?: number;
+  } = {}): StoredRouterOutcome[] {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const eq = (column: string, value?: string): void => {
+      if (value) { where.push(`${column}=?`); params.push(value); }
+    };
+    eq('provider', filter.provider); eq('plan', filter.plan);
+    eq('category', filter.category); eq('tier', filter.tier);
+    eq('model', filter.model); eq('source', filter.source);
+    if (filter.since) { where.push('timestamp>=?'); params.push(filter.since); }
+    if (filter.until) { where.push('timestamp<=?'); params.push(filter.until); }
+    const limit = Math.min(50000, Math.max(1, Math.floor(filter.limit ?? 10000)));
+    const rows = this.query<any>(
+      `SELECT id,timestamp,provider,plan,category,tier,model,attempts,success,escalation_count,regression,credits,duration_ms,source
+       FROM router_outcomes ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+       ORDER BY timestamp, id LIMIT ?`, [...params, limit]);
+    return rows.map((r) => ({
+      id: r.id, timestamp: r.timestamp, provider: r.provider, plan: r.plan,
+      category: r.category, tier: r.tier, model: r.model, attempts: r.attempts,
+      success: r.success === 1, escalated: r.escalation_count > 0,
+      escalationCount: r.escalation_count,
+      regression: r.regression === null ? null : r.regression === 1,
+      credits: r.credits ?? null, durationMs: r.duration_ms ?? null, source: r.source,
+    }));
+  }
+
   exportJson(): string {
     return JSON.stringify({
       exportedAt: new Date().toISOString(),
       daily_usage: this.query('SELECT * FROM daily_usage ORDER BY date'),
       monthly_usage: this.query('SELECT * FROM monthly_usage ORDER BY month'),
       monthly_breakdown: this.query('SELECT * FROM monthly_breakdown ORDER BY month'),
+      router_outcomes: this.query('SELECT * FROM router_outcomes ORDER BY timestamp, id'),
     }, null, 2);
   }
 
   clearHistory(): void {
-    for (const t of ['snapshots', 'daily_usage', 'monthly_usage', 'breakdown', 'monthly_breakdown', 'imports', 'category_corrections', 'guardrail_unlocks', 'router_applications']) {
+    for (const t of ['snapshots', 'daily_usage', 'monthly_usage', 'breakdown', 'monthly_breakdown', 'imports', 'category_corrections', 'guardrail_unlocks', 'router_applications', 'router_outcomes']) {
       this.db.run(`DELETE FROM ${t}`);
     }
     this.save();
@@ -483,4 +562,17 @@ export class CreditsDb {
 
 export function accountHash(accountId: string): string {
   return crypto.createHash('sha256').update(accountId).digest('hex').slice(0, 16);
+}
+
+/** Wrapper funzionale per extension/dashboard: registra un esito task router. */
+export function recordRouterOutcome(db: CreditsDb, input: RouterOutcomeInput): StoredRouterOutcome {
+  return db.recordRouterOutcome(input);
+}
+
+/** Wrapper funzionale per extension/dashboard: legge gli esiti task router. */
+export function routerOutcomeRows(
+  db: CreditsDb,
+  filter: Parameters<CreditsDb['routerOutcomeRows']>[0] = {},
+): StoredRouterOutcome[] {
+  return db.routerOutcomeRows(filter);
 }

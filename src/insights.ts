@@ -5,6 +5,22 @@ import { Breakdown } from './csv';
 import { DayUsage } from './history';
 import { Pacing } from './pacing';
 import { ContextPresetName, estimateContextSaving } from './contextOptimization';
+import {
+  RouterOutcomeInput, aggregateRouterOutcomes, formatCredits, formatRatePercent,
+} from './routerOutcomes';
+
+// API esiti router ri-esportate per dashboard/extension: un solo punto di
+// import dagli insights, implementazione pura in routerOutcomes.ts.
+export {
+  aggregateRouterOutcomes, compareRouterAB, formatRouterOutcomeCell,
+  formatRouterABComparison, formatCredits, formatRatePercent,
+  ROUTER_OUTCOME_MIN_SAMPLE, ROUTER_AB_SUCCESS_RATE_TOLERANCE,
+} from './routerOutcomes';
+export type {
+  RouterOutcome, RouterOutcomeInput, StoredRouterOutcome, RouterTier,
+  RouterOutcomeCell, RouterOutcomeAggregate, RouterABComparison,
+  RouterOutcomeSelector,
+} from './routerOutcomes';
 
 export interface Insight { kind: 'dato' | 'stima'; text: string; }
 
@@ -26,6 +42,13 @@ export function buildInsights(opts: {
   pacing: Pacing;
   entitlement: number;
   contextPreset?: ContextPresetName;
+  /**
+   * Esiti task router dichiarati (db.routerOutcomeRows()). Se assente,
+   * nessun insight router: comportamento precedente invariato. Se presente
+   * anche vuoto, l'insight dichiara che mancano i dati.
+   */
+  routerOutcomes?: readonly RouterOutcomeInput[];
+  routerOutcomeMinSample?: number;
 }): Insight[] {
   const out: Insight[] = [];
   const { breakdown, days, pacing, entitlement } = opts;
@@ -89,6 +112,49 @@ export function buildInsights(opts: {
     out.push({ kind: breakdown.tokenStats.rowsWithTokens ? 'dato' : 'dato', text: breakdown.tokenStats.text });
   } else {
     out.push({ kind: 'dato', text: 'Efficienza contesto/cache: non calcolabile senza token input/output/cache nel CSV; importa un report con colonne token, qui non inventiamo numeri.' });
+  }
+
+  if (opts.routerOutcomes !== undefined) {
+    out.push(...routerOutcomeInsights(opts.routerOutcomes, opts.routerOutcomeMinSample));
+  }
+  return out;
+}
+
+/**
+ * Insight da esiti router misurati: costo/task riuscito include tentativi
+ * falliti ed escalation. Sotto il campione minimo per cella nessuna
+ * raccomandazione, solo il conteggio che manca.
+ */
+export function routerOutcomeInsights(
+  rows: readonly RouterOutcomeInput[],
+  minSample?: number,
+): Insight[] {
+  const { total, cells } = aggregateRouterOutcomes(rows, { minSample });
+  if (total.tasks === 0) {
+    return [{ kind: 'dato', text: `Esiti task router assenti: registra successo dichiarato, escalation e crediti per categoria/modello per misurare il costo per task riuscito (campione minimo ${total.minSample} task per cella prima di raccomandare un modello).` }];
+  }
+  const out: Insight[] = [];
+  const costText = total.costPerSuccessfulTask !== null
+    ? `${formatCredits(total.costPerSuccessfulTask)} crediti/task riuscito incl. tentativi falliti ed escalation`
+    : `costo/task riuscito non calcolabile (crediti noti su ${total.creditsKnownTasks}/${total.tasks} task)`;
+  out.push({ kind: 'dato', text: `Router: ${total.tasks} task dichiarati, successi ${formatRatePercent(total.successRate)}, escalation ${formatRatePercent(total.escalationRate)}, ${costText}.` });
+
+  const sufficient = cells.filter((c) => c.sampleSufficient && c.costPerSuccessfulTask !== null);
+  if (sufficient.length) {
+    const best = [...sufficient].sort((a, b) =>
+      (a.costPerSuccessfulTask as number) - (b.costPerSuccessfulTask as number))[0];
+    out.push({ kind: 'dato', text: `Cella router piu' economica con campione sufficiente: ${best.category} · ${best.tier} · ${best.model} (${best.provider}/${best.plan}), ${formatCredits(best.costPerSuccessfulTask)} crediti/task riuscito su ${best.tasks} task, successi ${formatRatePercent(best.successRate)}, escalation ${formatRatePercent(best.escalationRate)}. Confronto valido solo dentro la stessa categoria e provider: usa l'A/B per decidere.` });
+  }
+  const highEscalation = cells
+    .filter((c) => c.sampleSufficient && (c.escalationRate ?? 0) >= 1 / 3)
+    .sort((a, b) => (b.escalationRate ?? 0) - (a.escalationRate ?? 0))[0];
+  if (highEscalation) {
+    out.push({ kind: 'stima', text: `${highEscalation.category} · ${highEscalation.tier} · ${highEscalation.model} scala in ${formatRatePercent(highEscalation.escalationRate)} dei task (${highEscalation.escalatedTasks}/${highEscalation.tasks}): partire dal livello superiore o ridurre contesto/task puo' costare meno del tentativo economico piu' escalation, verifica con A/B stessa categoria.` });
+  }
+  const insufficient = cells.filter((c) => !c.sampleSufficient);
+  if (insufficient.length) {
+    const nearest = [...insufficient].sort((a, b) => b.tasks - a.tasks)[0];
+    out.push({ kind: 'dato', text: `${insufficient.length} celle router sotto il campione minimo di ${total.minSample} task (la piu' vicina: ${nearest.category} · ${nearest.tier} · ${nearest.model} con ${nearest.tasks}/${total.minSample}): nessuna raccomandazione automatica per quelle celle, servono altri esiti dichiarati.` });
   }
   return out;
 }

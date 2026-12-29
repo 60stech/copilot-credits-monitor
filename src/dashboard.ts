@@ -51,6 +51,8 @@ export interface DashboardData {
   guardrail?: GuardrailEvaluation | null;
   calibration?: Calibration | null;
   routerPlan?: RouterPlan | null;
+  routerOutcomes?: { category: string; tier: string; model: string; attempts: number; successes: number; escalations: number; credits: number; creditsPerSuccess: number | null; successRate: number | null; sampleSufficient: boolean }[];
+  routerAB?: string | null;
   providerMode?: string;
   ollama?: OllamaResult | null;
   ollamaPlan?: string;
@@ -203,7 +205,13 @@ function guardrailSection(d: DashboardData): string {
   }
   if (r) {
     html += `<h2>Piano di router 60s Tech (${esc(r.preset)})</h2><p class="muted">Profilo selezionabile in VS Code: <strong>Router 60s Tech</strong>. ${esc(r.note)}${r.estimatedMonthCredits ? ` Stima mese da storico: ${r.estimatedMonthCredits} crediti.` : ''} Preset contesto chat: <strong>${esc(r.contextPreset ?? r.preset)}</strong> (file rilevanti solo, limiti righe/token per task, riassunto sessione/compaction, nuova chat a cambio task, contesto stabile prima del variabile, esclusioni file grandi/binari/generati proposte in .copilotignore con avviso non ufficiale). ${r.contextSavingText ? esc(r.contextSavingText) : ''} Applica/aggiorna con «Copilot Credits: piano router modelli» (anteprima diff, conferma, backup, rollback, sezione gestita con marcatori, mai scrittura senza conferma).</p><p><a class="navitem" href="command:copilotCredits.installRouterUserAgent">Installa Router 60s Tech nella selezione agenti</a> <a class="navitem" href="command:copilotCredits.routerPlan">Applica solo workspace</a> <a class="navitem" href="command:copilotCredits.routerRestoreDefault">Ripristina Router 60s Tech predefinito</a></p><p class="muted">Ripristino originale di installazione: anteprima diff, conferma, backup versione corrente, solo sezioni gestite, modifiche fuori marcatori preservate, annullabile con rollback.</p>`;
-    html += `<table><thead><tr><th>Task</th><th>Economico</th><th>Premium escalation</th><th class="num">Tetto task</th><th class="num">% giorno</th></tr></thead><tbody>${r.rules.map((x) => `<tr><td>${esc(x.category)}</td><td>${esc(x.economyModel)}</td><td>${esc(x.premiumModel)}</td><td class="num">${x.taskBudgetCredits}</td><td class="num">${x.dayBudgetPercent}%</td></tr>`).join('')}</tbody></table>`;
+    html += `<p class="muted">Piano router: <strong>${esc(r.planLabel)}</strong>${r.autoOnly ? ' · Auto model selection only, nessun modello forzato' : ''}${r.legacy ? ' · premium requests legacy, non prezzi token' : ''}${r.catalogVersion ? ` · catalogo ${esc(r.catalogVersion)}` : ' · catalogo bundled'}${r.excludedModels.length ? ` · esclusi per piano/policy: ${esc(r.excludedModels.join(', '))}` : ''}. Comandi: <a class="navitem" href="command:copilotCredits.routerRecordOutcome">registra esito task</a> <a class="navitem" href="command:copilotCredits.routerABReport">report A/B costo/task riuscito</a></p>`;
+    html += `<table><thead><tr><th>Task</th><th>Livello</th><th>Iniziale → fallback</th><th>Escalation confermata</th><th class="num">Tetto task</th><th class="num">% giorno</th></tr></thead><tbody>${r.rules.map((x) => `<tr><td>${esc(x.category)}</td><td>${esc(x.tier)}</td><td>${esc([...x.initialModels, ...x.fallbackModels].join(' → ') || 'Auto')}</td><td>${esc(x.escalationModels.join(' → ') || '—')}</td><td class="num">${x.taskBudgetCredits}</td><td class="num">${x.dayBudgetPercent}%</td></tr>`).join('')}</tbody></table>`;
+    const outcomes = d.routerOutcomes ?? [];
+    html += '<h3>Router: costo per task riuscito</h3>';
+    if (!outcomes.length) html += '<p class="muted">Nessun esito Router registrato: usa «registra esito task». Sotto 10 task per cella campione insufficiente, nessuna raccomandazione automatica.</p>';
+    else html += `<table><thead><tr><th>Categoria</th><th>Livello/modello</th><th class="num">Task</th><th class="num">Successi</th><th class="num">Escalation</th><th class="num">Crediti/task riuscito</th><th>Campione</th></tr></thead><tbody>${outcomes.map((x) => `<tr><td>${esc(x.category)}</td><td>${esc(x.tier)} · ${esc(x.model)}</td><td class="num">${x.attempts}</td><td class="num">${x.successes}${x.successRate === null ? '' : ` (${(x.successRate*100).toFixed(0)}%)`}</td><td class="num">${x.escalations}</td><td class="num">${x.creditsPerSuccess === null ? 'n/d' : x.creditsPerSuccess.toFixed(1)}</td><td>${x.sampleSufficient ? 'sufficiente' : 'insufficiente (<10)'}</td></tr>`).join('')}</tbody></table>`;
+    if (d.routerAB) html += `<p class="muted">A/B: ${esc(d.routerAB)}</p>`;
   }
   return html;
 }
